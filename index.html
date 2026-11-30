@@ -299,6 +299,10 @@ function hasFinderPatterns(d, w, h) {
 // EfficientDet-Lite0). The copies in vendor/mediapipe are used when the page is served over
 // http://localhost (see the Start launcher) so no internet is needed. A page opened straight from
 // disk (file://) is not allowed to load local modules, so there the same files come from the CDN.
+// On the hosted website the CDN is used too, so the ~17 MB of model files never count against the
+// site's own free data allowance (the vendor folder is not deployed).
+const IS_LOCAL_SERVER = location.protocol === 'http:' &&
+  ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const VISION_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const DETECTOR_SOURCES = [
   { where: 'local', lib: new URL('vendor/mediapipe/vision_bundle.mjs', location.href).href,
@@ -306,7 +310,7 @@ const DETECTOR_SOURCES = [
     model: new URL('vendor/mediapipe/efficientdet_lite0.tflite', location.href).href },
   { where: 'online', lib: VISION_CDN + '/vision_bundle.mjs', wasm: VISION_CDN + '/wasm',
     model: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite' },
-].slice(location.protocol === 'file:' ? 1 : 0);
+].slice(IS_LOCAL_SERVER ? 0 : 1);
 let detectorLoading = null;
 function loadDetector() {                   // one load at a time; a failed load can be retried
   if (state.detector) return Promise.resolve();
