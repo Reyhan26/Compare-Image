@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Duplicate Image Finder</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
 <style>
   :root {
     --bg: #f5f6f8; --panel: #ffffff; --text: #1b1f27; --muted: #667085; --line: #e2e5ea;
@@ -22,6 +23,8 @@
     font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   main { max-width: 1180px; margin: 0 auto; padding: 32px 16px 80px; }
   h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -.01em; }
+  h1.brand { display: flex; align-items: center; gap: 12px; }
+  h1.brand img { flex: none; }
   .lead { color: var(--muted); margin: 0 0 24px; max-width: 70ch; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
     padding: 18px; box-shadow: var(--shadow); margin-bottom: 16px; }
@@ -86,7 +89,7 @@
 </head>
 <body>
 <main>
-  <h1>Duplicate Image Finder</h1>
+  <h1 class="brand"><img src="logo.svg" alt="" width="40" height="40">Duplicate Image Finder</h1>
   <p class="lead">Finds duplicate pictures and videos in a folder by comparing what they look like, not their file names.
     Everything runs in your browser — no image leaves this computer.</p>
 
