@@ -90,13 +90,14 @@
 <body>
 <main>
   <h1 class="brand"><img src="logo.svg" alt="" width="40" height="40">Duplicate Image Finder</h1>
-  <p class="lead">Finds duplicate pictures and videos in a folder by comparing what they look like, not their file names.
-    Everything runs in your browser — no image leaves this computer.</p>
+  <p class="lead">Finds duplicate pictures and videos in a folder or a set of photos by comparing what they look like, not their file names.
+    Everything runs in your browser — no image leaves your device.</p>
 
   <section class="panel">
     <div class="row">
       <button id="pick" class="primary">Choose folder…</button>
-      <label><input type="checkbox" id="recursive" checked> Include subfolders</label>
+      <button id="pickPhotos">Choose photos…</button>
+      <label id="recursiveLabel"><input type="checkbox" id="recursive" checked> Include subfolders</label>
       <label><input type="checkbox" id="videos" checked> Include videos</label>
       <label title="Used by Browse by content. Runs on this computer; your images are never uploaded. Started with the Start launcher it works offline; opened directly as a file it loads the detector from the internet."><input type="checkbox" id="people" checked> Detect people</label>
       <span class="grow"></span>
@@ -104,8 +105,11 @@
       <button id="rescan" hidden>Rescan</button>
     </div>
     <input type="file" id="fallbackInput" webkitdirectory multiple hidden>
+    <input type="file" id="photoInput" accept="image/*,video/*" multiple hidden>
     <div id="compat" class="note" hidden>This browser can scan a folder but cannot change files in it.
-      To merge duplicates, open this page in Chrome or Edge.</div>
+      To merge duplicates, open this page in Chrome or Edge on a computer.</div>
+    <div id="photoNote" class="note" hidden>Chosen photos can be compared but not changed. Delete the ones marked
+      <b>Remove</b> yourself, for example in your Photos app.</div>
   </section>
 
   <section class="panel" id="progressPanel" hidden>
@@ -139,7 +143,7 @@
           <span id="docCount" class="muted small"></span>
         </label>
         <span class="grow"></span>
-        <label>Duplicates are
+        <label id="modeLabel">Duplicates are
           <select id="mode">
             <option value="move">moved to “_duplicates” folder</option>
             <option value="delete">deleted permanently</option>
@@ -149,7 +153,7 @@
       </div>
       <p class="muted small" style="margin:12px 0 0">In each group the best-quality copy is marked <b>Keep</b>. Quality is the real
         detail in the picture (sharpness × size, minus compression artifacts), so an enlarged or heavily compressed copy does not win
-        just for being bigger. Click an image to switch it between Keep and Remove. Merging keeps the Keep images and removes the rest.</p>
+        just for being bigger. Click an image to switch it between Keep and Remove. <span id="mergeHelp">Merging keeps the Keep images and removes the rest.</span></p>
       <p id="skipped" class="muted small" style="margin:6px 0 0" hidden></p>
     </div>
     <div id="groups"></div>
@@ -197,9 +201,11 @@ const QC = 128;                     // size of each full-resolution sample used 
 const LOSSLESS = /\.(png|bmp)$/i;
 const DN = 96,DLEN = DN * DN;      // larger grayscale sample, used to spot and compare documents / QR codes
 
-const state = { browseKind: 'all', browseList: [], browseShown: 0, detector: null, usePeople: false, videos: true, root: null, files: null, items: [], pairs: [], groups: [], sim: 0.97, includeDocs: true,
+const state = { browseKind: 'all', browseList: [], browseShown: 0, detector: null, usePeople: false, videos: true, root: null, files: null, picked: false, items: [], pairs: [], groups: [], sim: 0.97, includeDocs: true,
                 cancel: false, busy: false, shown: 0, skipped: 0 };
 const hasFS = 'showDirectoryPicker' in window;
+// iPadOS reports itself as a Mac, so a touch screen is what tells it apart.
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
 /* ---------- helpers ---------- */
 const fmt = n => Number(n).toLocaleString('en-US');   // 7438 -> 7,438
@@ -515,7 +521,9 @@ async function findPairs(items) {
 
 async function startScan() {
   if (state.busy) return;
-  state.busy = true; state.cancel = false; state.items = []; state.pairs = []; state.groups = []; state.skipped = 0;
+  state.busy = true; state.cancel = false; $('#pickPhotos').disabled = true;
+  $('#photoNote').hidden = !state.picked; $('#compat').hidden = state.picked || hasFS || IS_IOS; $('#modeLabel').hidden = $('#mergeAll').hidden = $('#mergeHelp').hidden = state.picked;
+  state.items = []; state.pairs = []; state.groups = []; state.skipped = 0;
   $('#results').hidden = true; $('#progressPanel').hidden = false; $('#pick').disabled = true; $('#rescan').hidden = true;
   const recursive = $('#recursive').checked; state.videos = $('#videos').checked;
   try {
@@ -537,9 +545,11 @@ async function startScan() {
     } else {
       for (const f of state.files) {
         const path = f.webkitRelativePath.split('/').slice(1).join('/') || f.name;
-        if (!wanted(f.name) || path.split('/').includes(TRASH)) continue;
+        // Hand-picked photos may be in formats or under names the extension list misses (e.g. HEIC).
+        const ok = wanted(f.name) || (state.picked && (f.type.startsWith('image/') || (state.videos && f.type.startsWith('video/'))));
+        if (!ok || path.split('/').includes(TRASH)) continue;
         if (!recursive && path.includes('/')) continue;
-        entries.push({ name: f.name, path, file: f, video: VID_EXT.test(f.name) });
+        entries.push({ name: f.name, path, file: f, video: f.type.startsWith('video/') || VID_EXT.test(f.name) });
       }
     }
     let next = 0, done = 0;
@@ -557,7 +567,7 @@ async function startScan() {
           setProgress(`Reading files… ${fmt(done)} of ${fmt(entries.length)}`, done / entries.length);
       }
     };
-    await Promise.all(Array.from({ length: Math.min(6, navigator.hardwareConcurrency || 4) }, worker));
+    await Promise.all(Array.from({ length: Math.min(IS_IOS ? 2 : 6, navigator.hardwareConcurrency || 4)   /* phones run short of memory */ }, worker));
     if (state.cancel) throw new Error('cancelled');
     state.pairs = await findPairs(state.items);
     buildGroups(); render(); showTab('dup');
@@ -565,7 +575,7 @@ async function startScan() {
   } catch (err) {
     toast(err.message === 'cancelled' ? 'Scan cancelled.' : 'Scan failed: ' + err.message);
   } finally {
-    state.busy = false; $('#progressPanel').hidden = true; $('#pick').disabled = false;
+    state.busy = false; $('#progressPanel').hidden = true; $('#pick').disabled = $('#pickPhotos').disabled = false;
     $('#rescan').hidden = !(state.root || state.files);
   }
 }
@@ -642,7 +652,7 @@ function groupCard(g) {
   const card = el('section', 'panel'); g.card = card;
   const head = el('div', 'group-head');
   const title = el('h2'); const pill = el('span', 'pill'); const info = el('span', 'muted small grow');
-  const btn = el('button', null, 'Merge group');
+  const btn = el('button', null, 'Merge group'); btn.hidden = state.picked;
   head.append(title, pill, info, btn);
   const tiles = el('div', 'tiles');
   const refresh = () => {
@@ -661,7 +671,7 @@ function groupCard(g) {
     const folder = it.path.slice(0, -it.name.length);
     meta.append(name, el('div', 'sub', `${it.w}×${it.h} · ${it.video ? fmtTime(it.duration) + ' · ' : ''}${fmtBytes(it.size)} · ${new Date(it.mtime).toLocaleDateString()}`),
       el('div', 'sub', !g.top || it.q >= g.top * 0.9 ? 'Quality: best in group' : `Quality: ${Math.round(it.q / g.top * 100)}% of best`),
-      el('div', 'sub', (it.doc ? 'QR / document · ' : '') + (folder ? folder : '(top folder)')));
+      el('div', 'sub', (it.doc ? 'QR / document · ' : '') + (folder || (state.picked ? '' : '(top folder)'))));
     tile.append(thumb, meta);
     const paint = () => { tile.className = 'tile ' + (it.keep ? 'keep' : 'remove'); badge.textContent = it.keep ? 'Keep' : 'Remove';
       tile.setAttribute('aria-pressed', String(it.keep)); tile.setAttribute('aria-label', `${it.name}: ${it.keep ? 'keep' : 'remove'}`); };
@@ -733,7 +743,7 @@ function browseTile(it) {
   const meta = el('div', 'meta'), name = el('div', 'name', it.name); name.title = it.path;
   const folder = it.path.slice(0, -it.name.length);
   meta.append(name, el('div', 'sub', `${it.w}×${it.h} · ${it.video ? fmtTime(it.duration) + ' · ' : ''}${fmtBytes(it.size)}`),
-    el('div', 'sub', `${KIND_LABEL[kindOf(it)]} · ${folder || '(top folder)'}`));
+    el('div', 'sub', KIND_LABEL[kindOf(it)] + (state.picked ? '' : ` · ${folder || '(top folder)'}`)));
   tile.append(thumb, meta);
   tile.onclick = () => openLightbox(it);
   tile.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLightbox(it); } };
@@ -806,12 +816,19 @@ $('#pick').onclick = async () => {
   if (!hasFS) { $('#fallbackInput').click(); return; }
   try { state.root = await window.showDirectoryPicker({ mode: 'readwrite' }); }
   catch (e) { if (e.name !== 'AbortError') toast('Could not open folder: ' + e.message); return; }
-  state.files = null; $('#folderName').textContent = state.root.name; startScan();
+  state.files = null; state.picked = false; $('#folderName').textContent = state.root.name; startScan();
 };
 $('#fallbackInput').onchange = e => {
   const files = [...e.target.files]; if (!files.length) return;
-  state.files = files; state.root = null;
+  state.files = files; state.root = null; state.picked = false;
   $('#folderName').textContent = files[0].webkitRelativePath.split('/')[0]; startScan();
+};
+$('#pickPhotos').onclick = () => $('#photoInput').click();
+$('#photoInput').onchange = e => {
+  const files = [...e.target.files]; e.target.value = '';     // so choosing the same photos again still fires
+  if (!files.length || state.busy) return;
+  state.files = files; state.root = null; state.picked = true;
+  $('#folderName').textContent = `${fmt(files.length)} chosen file(s)`; startScan();
 };
 $('#rescan').onclick = startScan;
 $('#cancel').onclick = () => { state.cancel = true; };
@@ -827,10 +844,13 @@ $('#sim').oninput = e => {
 };
 $('#sim').onchange = () => { if (!state.busy) { buildGroups(); render(); } };
 $('#docs').onchange = e => { state.includeDocs = e.target.checked; if (!state.busy) { buildGroups(); render(); } };
-if (!hasFS) $('#compat').hidden = false;
+if (IS_IOS) {                    // iPhone and iPad: picking photos is the way in, not folders
+  $('#pick').hidden = $('#recursiveLabel').hidden = true;
+  $('#pickPhotos').className = 'primary';
+} else if (!hasFS) $('#compat').hidden = false;
 
 // Lets a folder handle be supplied programmatically (used for automated testing).
-window.dupeFinder = { state, scan: async handle => { state.root = handle; state.files = null;
+window.dupeFinder = { state, scan: async handle => { state.root = handle; state.files = null; state.picked = false;
   $('#folderName').textContent = handle.name || 'folder'; await startScan(); } };
 </script>
 </body>
