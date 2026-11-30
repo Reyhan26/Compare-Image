@@ -84,6 +84,10 @@
   .chips { margin-bottom: 0; }
   .chips button { border-radius: 99px; padding: 6px 14px; }
   .tile.plain:hover { border-color: var(--accent); }
+  .tile.sel { border-color: var(--accent); }
+  .tile .pick { position: absolute; top: 8px; left: 8px; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+  input[type=text] { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; width: 100%; }
+  #moveTarget { max-width: 100%; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -164,6 +168,14 @@
       <div class="panel">
         <div class="chips" id="chips"></div>
         <p id="peopleNote" class="muted small" style="margin:12px 0 0" hidden></p>
+        <div id="selBar" class="row" style="margin-top:12px" hidden>
+          <span id="selCount" class="grow" aria-live="polite"></span>
+          <button id="selAll">Select all in this view</button>
+          <button id="selClear">Clear</button>
+          <button id="selMove">Move to…</button>
+          <button id="selDelete">Delete…</button>
+        </div>
+        <p id="selNote" class="muted small" style="margin:12px 0 0" hidden>Moving and deleting need a folder opened with Choose folder in Chrome or Edge.</p>
       </div>
       <div id="browseGrid" class="tiles"></div>
       <div id="browseEmpty" class="panel" hidden>Nothing in this category.</div>
@@ -176,6 +188,17 @@
   <h3 id="confirmTitle"></h3>
   <div id="confirmBody"></div>
   <div class="row"><button id="confirmNo">Cancel</button><button id="confirmYes" class="primary">Continue</button></div>
+</dialog>
+<dialog id="moveDlg">
+  <h3>Move to folder</h3>
+  <p id="moveInfo" class="muted small" style="margin:0 0 12px"></p>
+  <label>Folder <select id="moveTarget"></select></label>
+  <div id="newFolderBox" style="margin-top:12px" hidden>
+    <label for="newFolder" id="newFolderLabel" style="display:block;margin-bottom:6px">Folder name</label>
+    <input type="text" id="newFolder" maxlength="255" autocomplete="off" spellcheck="false">
+    <p id="newFolderErr" class="small" style="color:var(--remove);margin:6px 0 0" role="alert"></p>
+  </div>
+  <div class="row"><button id="moveNo">Cancel</button><button id="moveYes" class="primary">Move</button></div>
 </dialog>
 <dialog id="lightbox">
   <img id="lightboxImg" alt="">
@@ -202,8 +225,9 @@ const LOSSLESS = /\.(png|bmp)$/i;
 const DN = 96,DLEN = DN * DN;      // larger grayscale sample, used to spot and compare documents / QR codes
 
 const state = { browseKind: 'all', browseList: [], browseShown: 0, detector: null, usePeople: false, videos: true, root: null, files: null, picked: false, items: [], pairs: [], groups: [], sim: 0.97, includeDocs: true,
-                cancel: false, busy: false, shown: 0, skipped: 0 };
+                cancel: false, busy: false, shown: 0, skipped: 0, sel: new Set(), selAnchor: -1 };
 const hasFS = 'showDirectoryPicker' in window;
+const canWrite = () => hasFS && !!state.root;   // only a folder from Choose folder can be changed
 // iPadOS reports itself as a Mac, so a touch screen is what tells it apart.
 const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
@@ -527,7 +551,7 @@ async function startScan() {
   if (state.busy) return;
   state.busy = true; state.cancel = false; $('#pickPhotos').disabled = true;
   $('#photoNote').hidden = !state.picked; $('#compat').hidden = state.picked || hasFS || IS_IOS; $('#modeLabel').hidden = $('#mergeAll').hidden = $('#mergeHelp').hidden = state.picked;
-  state.items = []; state.pairs = []; state.groups = []; state.skipped = 0;
+  state.items = []; state.pairs = []; state.groups = []; state.skipped = 0; state.sel.clear(); state.selAnchor = -1;
   $('#results').hidden = true; $('#progressPanel').hidden = false; $('#pick').disabled = true; $('#rescan').hidden = true;
   const recursive = $('#recursive').checked; state.videos = $('#videos').checked;
   try {
@@ -717,6 +741,7 @@ const KIND_LABEL = { document: 'Document', qr: 'QR code', people: 'People', nope
 const BROWSE_PAGE = 60;
 
 function renderBrowse() {
+  state.selAnchor = -1;     // the list may have changed, so an old shift-click start could point elsewhere
   const live = state.items.filter(i => !i.removed), counts = { all: live.length };
   for (const it of live) { const k = kindOf(it); counts[k] = (counts[k] || 0) + 1; }
   const chips = $('#chips'); chips.replaceChildren();
@@ -725,33 +750,64 @@ function renderBrowse() {
     if ((kind === 'people' || kind === 'nopeople') && !state.usePeople && !counts[kind]) continue;
     const b = el('button', null, `${label} (${fmt(counts[kind] || 0)})`);
     b.setAttribute('aria-pressed', String(kind === state.browseKind));
-    b.onclick = () => { state.browseKind = kind; renderBrowse(); };
+    b.onclick = () => { state.browseKind = kind; state.sel.clear(); state.selAnchor = -1; renderBrowse(); };
     chips.append(b);
   }
   const note = $('#peopleNote'); note.hidden = !counts.photo;
   note.textContent = 'People detection was off or could not load for this scan, so photos are not split into with / without people. Tick “Detect people” and rescan.';
+  for (const it of state.sel) if (it.removed) state.sel.delete(it);
+  $('#selBar').hidden = !canWrite(); $('#selNote').hidden = canWrite();
   state.browseList = (state.browseKind === 'all' ? live : live.filter(i => kindOf(i) === state.browseKind))
     .sort((a, b) => a.path.localeCompare(b.path));
   state.browseShown = 0; $('#browseGrid').replaceChildren(); browseMore();
 }
 function browseMore() {
   const end = Math.min(state.browseList.length, state.browseShown + BROWSE_PAGE);
-  for (; state.browseShown < end; state.browseShown++) $('#browseGrid').append(browseTile(state.browseList[state.browseShown]));
+  for (; state.browseShown < end; state.browseShown++) $('#browseGrid').append(browseTile(state.browseList[state.browseShown], state.browseShown));
   $('#browseMoreBtn').hidden = state.browseShown >= state.browseList.length;
   $('#browseEmpty').hidden = state.browseList.length > 0;
+  syncSel();
 }
-function browseTile(it) {
-  const tile = el('div', 'tile plain'); tile.tabIndex = 0; tile.setAttribute('role', 'button');
+function browseTile(it, i) {
+  const tile = el('div', 'tile plain'); tile.tabIndex = 0; tile.setAttribute('role', 'button'); tile._item = it;
   tile.setAttribute('aria-label', `View ${it.name}`);
   const thumb = el('div', 'thumb'), canvas = el('canvas'); canvas._item = it; thumbObserver.observe(canvas); thumb.append(canvas);
+  if (canWrite()) {
+    const pick = el('input', 'pick'); pick.type = 'checkbox'; pick.setAttribute('aria-label', `Select ${it.name}`); tile._pick = pick;
+    pick.onclick = e => { e.stopPropagation(); pickTile(i, e); };
+    thumb.append(pick);
+  }
   const meta = el('div', 'meta'), name = el('div', 'name', it.name); name.title = it.path;
   const folder = it.path.slice(0, -it.name.length);
   meta.append(name, el('div', 'sub', `${it.w}×${it.h} · ${it.video ? fmtTime(it.duration) + ' · ' : ''}${fmtBytes(it.size)}`),
     el('div', 'sub', KIND_LABEL[kindOf(it)] + (state.picked ? '' : ` · ${folder || '(top folder)'}`)));
   tile.append(thumb, meta);
-  tile.onclick = () => openLightbox(it);
-  tile.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLightbox(it); } };
+  tile.onclick = e => {
+    if (canWrite() && (e.shiftKey || e.ctrlKey || e.metaKey || state.sel.size)) pickTile(i, e); else openLightbox(it);
+  };
+  tile.onkeydown = e => {
+    if (e.target !== tile) return;
+    if (e.key === 'Enter' || (e.key === ' ' && !canWrite())) { e.preventDefault(); openLightbox(it); }
+    else if (e.key === ' ') { e.preventDefault(); pickTile(i, e); }
+  };
   return tile;
+}
+// Shift extends from the last clicked tile over the whole list (also tiles not shown yet); otherwise toggles one.
+function pickTile(i, e) {
+  const it = state.browseList[i];
+  if (e && e.shiftKey && state.selAnchor >= 0) {
+    for (let k = Math.min(state.selAnchor, i); k <= Math.max(state.selAnchor, i); k++) state.sel.add(state.browseList[k]);
+  } else { if (state.sel.has(it)) state.sel.delete(it); else state.sel.add(it); state.selAnchor = i; }
+  syncSel();
+}
+function syncSel() {
+  const n = state.sel.size, bytes = [...state.sel].reduce((s, i) => s + i.size, 0);
+  $('#selCount').textContent = n ? `${fmt(n)} selected (${fmtBytes(bytes)})` : 'Nothing selected';
+  $('#selMove').disabled = $('#selDelete').disabled = $('#selClear').disabled = !n;
+  $('#selAll').disabled = !state.browseList.length || state.browseList.every(i => state.sel.has(i));
+  for (const t of $('#browseGrid').children) {
+    const on = state.sel.has(t._item); t.classList.toggle('sel', on); if (t._pick) t._pick.checked = on;
+  }
 }
 function showTab(which) {
   const browse = which === 'browse';
@@ -768,20 +824,152 @@ async function uniqueName(dir, name) {
     try { await dir.getFileHandle(candidate); } catch (e) { if (e.name === 'NotFoundError') return candidate; throw e; }
   }
 }
+// Moves the item's file into dir (whose path below the chosen folder is dirPath) and updates the item to match.
+async function relocate(it, dir, dirPath) {
+  let name = await uniqueName(dir, it.name), moved = false;
+  if (typeof it.handle.move === 'function') {
+    try { await it.handle.move(dir, name); moved = true; }
+    catch (e) { if (!(e instanceof TypeError) && e.name !== 'NotSupportedError') throw e; }   // only copy when move is unsupported
+  }
+  if (!moved) {
+    const file = await it.handle.getFile();
+    name = await uniqueName(dir, it.name);   // re-check right before creating, so an existing file is never reused
+    let created = false, w;
+    try { const dest = await dir.getFileHandle(name, { create: true }); created = true;
+      w = await dest.createWritable(); await w.write(file); await w.close(); }
+    catch (e) {
+      if (w) try { await w.abort(); } catch {}
+      if (created) try { await dir.removeEntry(name); } catch {}   // only the empty file this call just made
+      throw e;
+    }
+    await it.dir.removeEntry(it.name);     // original is removed only after the copy is fully written
+  }
+  it.handle = await dir.getFileHandle(name); it.dir = dir; it.name = name; it.path = (dirPath ? dirPath + '/' : '') + name;
+}
 async function removeItem(it, mode) {
   if (mode === 'delete') { await it.dir.removeEntry(it.name); return; }
   let dir = await state.root.getDirectoryHandle(TRASH, { create: true });
-  for (const part of it.path.split('/').slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
-  const name = await uniqueName(dir, it.name);
-  if (typeof it.handle.move === 'function') { try { await it.handle.move(dir, name); return; } catch { /* fall back to copy */ } }
-  const file = await it.handle.getFile();
-  const dest = await dir.getFileHandle(name, { create: true });
-  const w = await dest.createWritable(); await w.write(file); await w.close();
-  await it.dir.removeEntry(it.name);       // original is removed only after the copy is fully written
+  const parts = it.path.split('/').slice(0, -1);
+  for (const part of parts) dir = await dir.getDirectoryHandle(part, { create: true });
+  await relocate(it, dir, [TRASH, ...parts].join('/'));
 }
 
-async function merge(groups) {
-  if (state.busy || !state.root) return;
+/* ---------- moving / deleting selected files (Browse) ---------- */
+async function listDirs(root) {           // every folder below root, except the trash folder and hidden ones
+  const out = [], queue = [[root, '']];
+  while (queue.length && out.length < 5000) {
+    const [dir, prefix] = queue.shift();
+    for await (const [name, h] of dir.entries()) {
+      if (h.kind !== 'directory' || name === TRASH || name.startsWith('.')) continue;
+      out.push({ path: prefix + name, handle: h }); queue.push([h, prefix + name + '/']);
+      if (out.length >= 5000) break;
+    }
+  }
+  return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+function folderNameError(name) {
+  if (!name) return 'Enter a folder name.';
+  if (name.startsWith('.')) return 'A folder name cannot start with a dot (such folders are hidden from scans).';
+  if (/[\/\\:*?"<>|\x00-\x1f]/.test(name)) return 'A folder name cannot contain / \\ : * ? " < > | or control characters.';
+  if (/[. ]$/.test(name)) return 'A folder name cannot end with a dot or a space.';
+  if (name.toLowerCase() === TRASH.toLowerCase()) return `“${TRASH}” is reserved for removed duplicates.`;
+  if (name.length > 255) return 'That name is too long (255 characters at most).';
+  return '';
+}
+// Holds state.busy from the first moment to the last, so no two file operations (or a scan) can overlap.
+async function exclusive(fn) {
+  if (state.busy) return;
+  state.busy = true;
+  try { return await fn(); } finally { state.busy = false; }
+}
+async function writeAllowed() {
+  if (!state.root.requestPermission || await state.root.requestPermission({ mode: 'readwrite' }) === 'granted') return true;
+  toast('Permission to change files in this folder was not granted.'); return false;
+}
+// Shows the Move dialog; resolves to { path, handle } of the destination, or null when cancelled.
+function chooseDest() {
+  return new Promise(res => {
+    const d = $('#moveDlg'), pick = $('#moveTarget'), inp = $('#newFolder'), err = $('#newFolderErr'), yes = $('#moveYes');
+    const token = d._token = {};
+    let dirs = [], parent = 'top';         // a new folder is created inside the last real folder picked
+    const dirOf = v => v === 'top' ? { path: '', handle: state.root } : dirs[+v];
+    const sync = () => {
+      const isNew = pick.value === 'new'; if (!isNew) parent = pick.value;
+      $('#newFolderBox').hidden = !isNew; err.textContent = '';
+      $('#newFolderLabel').textContent = `Folder name (inside ${dirOf(parent).path || '(top folder)'})`;
+    };
+    const done = v => { d._token = null; d.close(); pick.onchange = yes.onclick = $('#moveNo').onclick = d.oncancel = inp.onkeydown = null; res(v); };
+    $('#moveInfo').textContent = `${fmt(state.sel.size)} file(s) (${fmtBytes([...state.sel].reduce((s, i) => s + i.size, 0))}) selected.`;
+    inp.value = ''; err.textContent = ''; $('#newFolderBox').hidden = true; yes.disabled = pick.disabled = true;
+    pick.replaceChildren(new Option('Loading folders…', 'top'));
+    pick.onchange = () => { sync(); if (pick.value === 'new') inp.focus(); };
+    inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); yes.click(); } };
+    $('#moveNo').onclick = () => done(null); d.oncancel = () => done(null);
+    yes.onclick = async () => {
+      if (pick.value !== 'new') { done(dirOf(pick.value)); return; }
+      const name = inp.value.trim(), msg = folderNameError(name);
+      if (msg) { err.textContent = msg; inp.focus(); return; }
+      const p = dirOf(parent); yes.disabled = true;
+      try { const h = await p.handle.getDirectoryHandle(name, { create: true });     // an existing folder is reused
+        done({ path: (p.path ? p.path + '/' : '') + h.name, handle: h }); }
+      catch (e) { err.textContent = 'Could not create that folder: ' + e.message; yes.disabled = false; }
+    };
+    d.showModal();
+    listDirs(state.root).then(list => { dirs = list; }, () => { err.textContent = 'Could not list the folders.'; }).finally(() => {
+      if (d._token !== token) return;
+      pick.replaceChildren(new Option('(top folder)', 'top'), ...dirs.map((x, i) => new Option(x.path, i)), new Option('New folder…', 'new'));
+      pick.disabled = yes.disabled = false; sync();
+    });
+  });
+}
+// Runs fn on each item with the progress panel; done (and skipped) items leave the selection, failed ones stay.
+async function runOnSel(items, verb, fn) {
+  state.cancel = false; $('#progressPanel').hidden = false;     // caller holds state.busy (see exclusive)
+  const r = { ok: 0, skipped: 0, failed: 0, cancelled: false }, touched = [];
+  let n = 0;
+  try {
+    for (const it of items) {
+      if (state.cancel) { r.cancelled = true; break; }
+      try { if (await fn(it) === false) r.skipped++; else { r.ok++; touched.push(it); } state.sel.delete(it); }
+      catch (e) { r.failed++; console.error(it.path, e); }
+      setProgress(`${verb}… ${fmt(++n)} of ${fmt(items.length)}`, n / items.length);
+    }
+  } finally { $('#progressPanel').hidden = true; state.selAnchor = -1; }
+  // buildGroups resets manual Keep choices, so only regroup when a grouped file was affected.
+  if (touched.some(it => state.groups.some(g => g.items.includes(it)))) { buildGroups(); render(); } else updateStats();
+  renderBrowse();
+  return r;
+}
+const runSummary = r => (r.skipped ? ` · ${fmt(r.skipped)} already there` : '') + (r.failed ? ` · ${fmt(r.failed)} failed` : '') + (r.cancelled ? ' · cancelled' : '');
+// moveSel / deleteSel / mergeGroups must run inside exclusive(); use the wrappers below them.
+async function moveSel(dir, path, auto) {
+  if (!canWrite() || !state.sel.size) return;
+  const items = [...state.sel], label = path || '(top folder)', bytes = fmtBytes(items.reduce((s, i) => s + i.size, 0));
+  if (!auto && !await ask('Move files?', `Move ${fmt(items.length)} file(s) (${bytes}) to ${label}?`, 'Move')) return;
+  if (!await writeAllowed()) return;
+  const r = await runOnSel(items, 'Moving', async it => {
+    if (await it.dir.isSameEntry(dir)) return false;      // already in that folder (also catches Photos vs photos)
+    await relocate(it, dir, path);
+  });
+  toast(`${fmt(r.ok)} moved to ${label}` + runSummary(r));
+  return r;
+}
+async function deleteSel(auto) {
+  if (!canWrite() || !state.sel.size) return;
+  const items = [...state.sel], mode = $('#mode').value, bytes = fmtBytes(items.reduce((s, i) => s + i.size, 0));
+  if (!auto && !(mode === 'delete'
+    ? await ask('Delete permanently?', `${fmt(items.length)} file(s) (${bytes}) will be deleted from disk. They do not go to the Recycle Bin and cannot be recovered.`, 'Delete permanently', true)
+    : await ask('Delete files?', `${fmt(items.length)} file(s) (${bytes}) will be moved to the “${TRASH}” folder (you can restore them from there).`, 'Delete'))) return;
+  if (!await writeAllowed()) return;
+  const r = await runOnSel(items, 'Deleting', async it => { await removeItem(it, mode); it.removed = true; });
+  toast(`${fmt(r.ok)} ${mode === 'delete' ? 'deleted' : `moved to “${TRASH}”`}` + runSummary(r));
+  return r;
+}
+const deleteSelected = auto => exclusive(() => deleteSel(auto));
+
+function merge(groups) { return exclusive(() => mergeGroups(groups)); }
+async function mergeGroups(groups) {
+  if (!state.root) return;
   const mode = $('#mode').value;
   const targets = groups.flatMap(g => g.items.filter(i => !i.keep));
   if (!targets.length) return;
@@ -794,8 +982,9 @@ async function merge(groups) {
   if (state.root.requestPermission && await state.root.requestPermission({ mode: 'readwrite' }) !== 'granted') {
     toast('Permission to change files in this folder was not granted.'); return;
   }
-  state.busy = true; $('#progressPanel').hidden = false; state.cancel = false;
+  $('#progressPanel').hidden = false; state.cancel = false;
   let ok = 0, failed = 0, n = 0;
+  try {
   for (const g of groups) {
     if (state.cancel) break;
     for (const it of g.items) {
@@ -809,7 +998,7 @@ async function merge(groups) {
       if (g.card) { g.card.remove(); state.shown--; }
     } else if (g.card) { const old = g.card; old.replaceWith(groupCard(g)); }
   }
-  state.busy = false; $('#progressPanel').hidden = true;
+  } finally { $('#progressPanel').hidden = true; }
   if (!$('#browseView').hidden) renderBrowse();
   if (failed) render(); else if (state.shown < PAGE) showMore(); else updateStats();
   toast(`${fmt(ok)} duplicate(s) ${mode === 'delete' ? 'deleted' : `moved to “${TRASH}”`}` + (failed ? `, ${fmt(failed)} failed (file in use or missing).` : '.'));
@@ -817,13 +1006,14 @@ async function merge(groups) {
 
 /* ---------- wiring ---------- */
 $('#pick').onclick = async () => {
+  if (state.busy) return;
   if (!hasFS) { $('#fallbackInput').click(); return; }
   try { state.root = await window.showDirectoryPicker({ mode: 'readwrite' }); }
   catch (e) { if (e.name !== 'AbortError') toast('Could not open folder: ' + e.message); return; }
   state.files = null; state.picked = false; $('#folderName').textContent = state.root.name; startScan();
 };
 $('#fallbackInput').onchange = e => {
-  const files = [...e.target.files]; if (!files.length) return;
+  const files = [...e.target.files]; if (!files.length || state.busy) return;
   state.files = files; state.root = null; state.picked = false;
   $('#folderName').textContent = files[0].webkitRelativePath.split('/')[0]; startScan();
 };
@@ -838,6 +1028,13 @@ $('#rescan').onclick = startScan;
 $('#cancel').onclick = () => { state.cancel = true; };
 $('#more').onclick = showMore;
 $('#browseMoreBtn').onclick = browseMore;
+$('#selAll').onclick = () => { for (const it of state.browseList) state.sel.add(it); syncSel(); };
+$('#selClear').onclick = () => { state.sel.clear(); state.selAnchor = -1; syncSel(); };
+$('#selMove').onclick = () => exclusive(async () => {
+  if (!state.sel.size || !canWrite() || !await writeAllowed()) return;
+  const dest = await chooseDest(); if (dest) await moveSel(dest.handle, dest.path, true);   // the dialog was the confirmation
+});
+$('#selDelete').onclick = () => deleteSelected();
 $('#tabDup').onclick = () => showTab('dup');
 $('#tabBrowse').onclick = () => showTab('browse');
 $('#mergeAll').onclick = () => merge(state.groups.slice());
@@ -855,7 +1052,19 @@ if (IS_IOS) {                    // iPhone and iPad: picking photos is the way i
 
 // Lets a folder handle be supplied programmatically (used for automated testing).
 window.dupeFinder = { state, scan: async handle => { state.root = handle; state.files = null; state.picked = false;
-  $('#folderName').textContent = handle.name || 'folder'; await startScan(); } };
+  $('#folderName').textContent = handle.name || 'folder'; await startScan(); },
+  // Browse selection, run through the same code as the buttons but without the confirm dialogs.
+  select: paths => { state.sel = new Set(state.items.filter(i => !i.removed && paths.includes(i.path))); state.selAnchor = -1; syncSel(); return state.sel.size; },
+  moveTo: (folderPath = '', newName) => exclusive(async () => {
+    let dir = state.root, path = '';
+    for (const part of folderPath.split('/').filter(Boolean)) { dir = await dir.getDirectoryHandle(part); path += (path ? '/' : '') + dir.name; }
+    if (newName != null) {
+      const name = newName.trim(), msg = folderNameError(name); if (msg) throw new Error(msg);
+      dir = await dir.getDirectoryHandle(name, { create: true }); path += (path ? '/' : '') + dir.name;
+    }
+    return moveSel(dir, path, true);
+  }),
+  remove: () => deleteSelected(true) };
 </script>
 </body>
 </html>
