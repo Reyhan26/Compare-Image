@@ -1,0 +1,830 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Duplicate Image Finder</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #ffffff; --text: #1b1f27; --muted: #667085; --line: #e2e5ea;
+    --accent: #3157d5; --accent-text: #ffffff; --keep: #16794a; --keep-bg: #e3f5ec;
+    --remove: #b3261e; --remove-bg: #fdeceb; --thumb: #eceef2; --shadow: 0 1px 3px rgba(16,24,40,.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12141a; --panel: #1b1e26; --text: #e8eaf0; --muted: #98a1b3; --line: #2c313c;
+      --accent: #7c9bff; --accent-text: #0e1220; --keep: #5fd39a; --keep-bg: #143424;
+      --remove: #ff8a80; --remove-bg: #3d1a18; --thumb: #23272f; --shadow: none;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1180px; margin: 0 auto; padding: 32px 16px 80px; }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -.01em; }
+  .lead { color: var(--muted); margin: 0 0 24px; max-width: 70ch; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 18px; box-shadow: var(--shadow); margin-bottom: 16px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
+  .grow { flex: 1 1 auto; }
+  button, select { font: inherit; color: inherit; }
+  button { border: 1px solid var(--line); background: var(--panel); border-radius: 8px;
+    padding: 8px 14px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+  button.danger { background: var(--remove); border-color: var(--remove); color: #fff; font-weight: 600; }
+  @media (prefers-color-scheme: dark) { button.danger { color: #2a0b09; } }
+  select { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 7px 10px; }
+  label { display: inline-flex; align-items: center; gap: 8px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  .folder { font-weight: 600; overflow-wrap: anywhere; }
+  .note { border-left: 3px solid var(--accent); padding: 8px 12px; background: var(--thumb);
+    border-radius: 0 8px 8px 0; margin-top: 14px; font-size: 14px; }
+  progress { width: 100%; height: 10px; accent-color: var(--accent); }
+  .stats { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-bottom: 14px; }
+  .stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .stat span { color: var(--muted); font-size: 13px; }
+  input[type=range] { accent-color: var(--accent); width: 180px; }
+  .group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 12px; }
+  .group-head h2 { font-size: 16px; margin: 0; }
+  .pill { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--thumb); color: var(--muted); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+  .tile { border: 2px solid var(--line); border-radius: 10px; overflow: hidden; cursor: pointer;
+    background: var(--panel); text-align: left; padding: 0; display: block; width: 100%; }
+  .tile.keep { border-color: var(--keep); }
+  .tile.remove { border-color: var(--remove); }
+  .tile:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .thumb { position: relative; height: 170px; background: var(--thumb); display: grid; place-items: center; }
+  .thumb canvas { max-width: 100%; max-height: 170px; display: block; }
+  .tile.remove .thumb canvas { opacity: .6; }
+  .badge { position: absolute; top: 8px; left: 8px; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 99px; }
+  .keep .badge { background: var(--keep-bg); color: var(--keep); }
+  .remove .badge { background: var(--remove-bg); color: var(--remove); }
+  .zoom { position: absolute; top: 6px; right: 6px; padding: 2px 8px; font-size: 13px; border-radius: 6px; }
+  .meta { padding: 8px 10px 10px; }
+  .name { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text);
+    padding: 20px; max-width: min(480px, 92vw); }
+  dialog::backdrop { background: rgba(0,0,0,.55); }
+  dialog h3 { margin: 0 0 8px; }
+  dialog .row { justify-content: flex-end; margin-top: 18px; }
+  #lightbox { max-width: 96vw; max-height: 96vh; padding: 10px; }
+  #lightbox img, #lightbox video { max-width: 90vw; max-height: 82vh; display: block; margin: 0 auto 8px; }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text);
+    color: var(--bg); padding: 10px 16px; border-radius: 8px; max-width: 92vw; display: none; z-index: 10; }
+  .tabs, .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .tabs button[aria-selected=true], .chips button[aria-pressed=true] {
+    background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+  .chips { margin-bottom: 0; }
+  .chips button { border-radius: 99px; padding: 6px 14px; }
+  .tile.plain:hover { border-color: var(--accent); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Duplicate Image Finder</h1>
+  <p class="lead">Finds duplicate pictures and videos in a folder by comparing what they look like, not their file names.
+    Everything runs in your browser — no image leaves this computer.</p>
+
+  <section class="panel">
+    <div class="row">
+      <button id="pick" class="primary">Choose folder…</button>
+      <label><input type="checkbox" id="recursive" checked> Include subfolders</label>
+      <label><input type="checkbox" id="videos" checked> Include videos</label>
+      <label title="Used by Browse by content. Runs on this computer; your images are never uploaded. Started with the Start launcher it works offline; opened directly as a file it loads the detector from the internet."><input type="checkbox" id="people" checked> Detect people</label>
+      <span class="grow"></span>
+      <span id="folderName" class="folder"></span>
+      <button id="rescan" hidden>Rescan</button>
+    </div>
+    <input type="file" id="fallbackInput" webkitdirectory multiple hidden>
+    <div id="compat" class="note" hidden>This browser can scan a folder but cannot change files in it.
+      To merge duplicates, open this page in Chrome or Edge.</div>
+  </section>
+
+  <section class="panel" id="progressPanel" hidden>
+    <div class="row" style="margin-bottom:8px">
+      <span id="progressText" class="grow">Working…</span>
+      <button id="cancel">Cancel</button>
+    </div>
+    <progress id="bar" max="1" value="0"></progress>
+  </section>
+
+  <section id="results" hidden>
+    <div class="tabs" role="tablist">
+      <button id="tabDup" role="tab" aria-selected="true">Duplicates</button>
+      <button id="tabBrowse" role="tab" aria-selected="false">Browse by content</button>
+    </div>
+    <div id="dupView">
+    <div class="panel">
+      <div class="stats">
+        <div class="stat"><b id="sImages">0</b><span>files scanned</span></div>
+        <div class="stat"><b id="sGroups">0</b><span>duplicate groups</span></div>
+        <div class="stat"><b id="sDupes">0</b><span>files to remove</span></div>
+        <div class="stat"><b id="sBytes">0</b><span>space to free</span></div>
+      </div>
+      <div class="row">
+        <label>Match
+          <input type="range" id="sim" min="90" max="100" step="1" value="97">
+          <span id="simLabel" style="min-width:9ch">97% similar</span>
+        </label>
+        <label title="Scans, text screenshots, receipts and QR codes. Turn off to leave them out of duplicate checking.">
+          <input type="checkbox" id="docs" checked> Include QR codes &amp; documents
+          <span id="docCount" class="muted small"></span>
+        </label>
+        <span class="grow"></span>
+        <label>Duplicates are
+          <select id="mode">
+            <option value="move">moved to “_duplicates” folder</option>
+            <option value="delete">deleted permanently</option>
+          </select>
+        </label>
+        <button id="mergeAll" class="primary">Merge all groups</button>
+      </div>
+      <p class="muted small" style="margin:12px 0 0">In each group the best-quality copy is marked <b>Keep</b>. Quality is the real
+        detail in the picture (sharpness × size, minus compression artifacts), so an enlarged or heavily compressed copy does not win
+        just for being bigger. Click an image to switch it between Keep and Remove. Merging keeps the Keep images and removes the rest.</p>
+      <p id="skipped" class="muted small" style="margin:6px 0 0" hidden></p>
+    </div>
+    <div id="groups"></div>
+    <div id="empty" class="panel" hidden>No duplicates found at this match level. Try lowering the match slider.</div>
+    <div style="text-align:center"><button id="more" hidden>Show more groups</button></div>
+    </div>
+    <div id="browseView" hidden>
+      <div class="panel">
+        <div class="chips" id="chips"></div>
+        <p id="peopleNote" class="muted small" style="margin:12px 0 0" hidden></p>
+      </div>
+      <div id="browseGrid" class="tiles"></div>
+      <div id="browseEmpty" class="panel" hidden>Nothing in this category.</div>
+      <div style="text-align:center;margin-top:16px"><button id="browseMoreBtn" hidden>Show more</button></div>
+    </div>
+  </section>
+</main>
+
+<dialog id="confirm">
+  <h3 id="confirmTitle"></h3>
+  <div id="confirmBody"></div>
+  <div class="row"><button id="confirmNo">Cancel</button><button id="confirmYes" class="primary">Continue</button></div>
+</dialog>
+<dialog id="lightbox">
+  <img id="lightboxImg" alt="">
+  <video id="lightboxVid" controls hidden></video>
+  <div class="row" style="margin-top:0"><span id="lightboxCap" class="small muted grow" style="overflow-wrap:anywhere"></span>
+    <button id="lightboxClose">Close</button></div>
+</dialog>
+<div id="toast" role="status"></div>
+
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const IMG_EXT = /\.(jpe?g|jfif|png|gif|webp|bmp|avif)$/i;
+const VID_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|3gp|ogv)$/i;
+const VFRAMES = [0.1, 0.5, 0.9];    // a video is fingerprinted from frames at these points of its length
+const wanted = name => IMG_EXT.test(name) || (state.videos && VID_EXT.test(name));
+const TRASH = '_duplicates';
+const N = 16, VEC = N * N * 3;      // each image is reduced to a 16x16 RGB fingerprint
+const MIN_SIM = 0.90;               // loosest similarity the slider allows
+const LOOSE = Math.floor((1 - MIN_SIM) * 255 * VEC);
+const PAGE = 30;
+const QC = 128;                     // size of each full-resolution sample used to judge quality
+const LOSSLESS = /\.(png|bmp)$/i;
+const DN = 96,DLEN = DN * DN;      // larger grayscale sample, used to spot and compare documents / QR codes
+
+const state = { browseKind: 'all', browseList: [], browseShown: 0, detector: null, usePeople: false, videos: true, root: null, files: null, items: [], pairs: [], groups: [], sim: 0.97, includeDocs: true,
+                cancel: false, busy: false, shown: 0, skipped: 0 };
+const hasFS = 'showDirectoryPicker' in window;
+
+/* ---------- helpers ---------- */
+const fmt = n => Number(n).toLocaleString('en-US');   // 7438 -> 7,438
+const fmtBytes = b => b < 1024 ? fmt(b) + ' B' : b < 1048576 ? fmt(Math.round(b / 1024)) + ' KB'
+  : b < 1073741824 ? (b / 1048576).toFixed(1) + ' MB' : (b / 1073741824).toFixed(2) + ' GB';
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls;
+  if (text != null) e.textContent = text; return e; };
+const getFile = it => it.file ? Promise.resolve(it.file) : it.handle.getFile();
+let toastTimer;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.style.display = 'block';
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', 6000); }
+function setProgress(text, frac) { $('#progressText').textContent = text;
+  const b = $('#bar'); if (frac == null) b.removeAttribute('value'); else b.value = frac; }
+function makeCtx(n = N) {
+  const c = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(n, n)
+    : Object.assign(document.createElement('canvas'), { width: n, height: n });
+  return c.getContext('2d', { willReadFrequently: true });
+}
+function ask(title, body, yesLabel, danger) {
+  return new Promise(res => {
+    const d = $('#confirm'); $('#confirmTitle').textContent = title; $('#confirmBody').textContent = body;
+    const y = $('#confirmYes'); y.textContent = yesLabel; y.className = danger ? 'danger' : 'primary';
+    const done = v => { d.close(); y.onclick = $('#confirmNo').onclick = d.oncancel = null; res(v); };
+    y.onclick = () => done(true); $('#confirmNo').onclick = () => done(false); d.oncancel = () => done(false);
+    d.showModal();
+  });
+}
+
+/* ---------- scanning ---------- */
+async function* walk(dir, prefix, recursive) {
+  for await (const [name, h] of dir.entries()) {
+    if (h.kind === 'file') { if (wanted(name)) yield { name, path: prefix + name, handle: h, dir, video: VID_EXT.test(name) }; }
+    else if (recursive && name !== TRASH && !name.startsWith('.')) yield* walk(h, prefix + name + '/', true);
+  }
+}
+
+/* ---------- content detection ---------- */
+const scratch = makeCtx(512);
+async function shrink(bmp, w, h, max) {
+  const s = Math.min(1, max / Math.max(w, h)), tw = Math.max(1, Math.round(w * s)), th = Math.max(1, Math.round(h * s));
+  const b = s < 1 ? await createImageBitmap(bmp, { resizeWidth: tw, resizeHeight: th, resizeQuality: 'medium' }) : bmp;
+  return { b, tw, th };
+}
+async function findQR(bmp, w, h) {
+  const { b, tw, th } = await shrink(bmp, w, h, 512);
+  try { scratch.fillStyle = '#fff'; scratch.fillRect(0, 0, tw, th); scratch.drawImage(b, 0, 0); }
+  finally { if (b !== bmp) b.close(); }
+  return hasFinderPatterns(scratch.getImageData(0, 0, tw, th).data, tw, th);
+}
+// A QR code has three identical corner squares whose cross-section, in any direction, is
+// dark-light-dark-light-dark in the proportions 1:1:3:1:1. Find those and check they form
+// the corner of a square.
+function hasFinderPatterns(d, w, h) {
+  const bin = new Uint8Array(w * h); let total = 0;
+  const lum = new Uint8Array(w * h);
+  for (let i = 0, j = 0; j < w * h; i += 4, j++) { lum[j] = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000; total += lum[j]; }
+  const thr = total / (w * h) * 0.85;
+  for (let j = 0; j < w * h; j++) bin[j] = lum[j] < thr ? 1 : 0;
+  const ratio = c => { const t = c[0] + c[1] + c[2] + c[3] + c[4]; if (t < 7) return false; const u = t / 7, m = u * 0.6;
+    return Math.abs(c[0] - u) < m && Math.abs(c[1] - u) < m && Math.abs(c[2] - 3 * u) < 3 * m && Math.abs(c[3] - u) < m && Math.abs(c[4] - u) < m; };
+  const crossV = (cx, cy, size) => {          // confirm the same proportions vertically; returns centre y
+    const c = [0, 0, 0, 0, 0]; let y = cy;
+    while (y >= 0 && bin[y * w + cx]) { c[2]++; y--; } if (y < 0) return -1;
+    while (y >= 0 && !bin[y * w + cx]) { c[1]++; y--; } if (y < 0) return -1;
+    while (y >= 0 && bin[y * w + cx]) { c[0]++; y--; }
+    y = cy + 1;
+    while (y < h && bin[y * w + cx]) { c[2]++; y++; } if (y >= h) return -1;
+    while (y < h && !bin[y * w + cx]) { c[3]++; y++; } if (y >= h) return -1;
+    while (y < h && bin[y * w + cx]) { c[4]++; y++; }
+    const t = c[0] + c[1] + c[2] + c[3] + c[4];
+    if (!ratio(c) || Math.abs(t - size) > size * 0.5) return -1;
+    return y - c[4] - c[3] - c[2] / 2;
+  };
+  const found = [];
+  for (let y = 0; y < h; y++) {
+    const runs = [], starts = []; let x = 0;
+    while (x < w) { const v = bin[y * w + x], s0 = x; while (x < w && bin[y * w + x] === v) x++; runs.push(x - s0); starts.push(v ? s0 : -1 - s0); }
+    for (let r = 0; r + 4 < runs.length; r++) {
+      if (starts[r] < 0) continue;            // window must start on a dark run
+      const c = runs.slice(r, r + 5); if (!ratio(c)) continue;
+      const size = c[0] + c[1] + c[2] + c[3] + c[4];
+      const cx = Math.round(starts[r] + c[0] + c[1] + c[2] / 2), cy = crossV(cx, y, size);
+      if (cy < 0) continue;
+      const hit = found.find(f => Math.abs(f.x - cx) < f.size * 0.5 && Math.abs(f.y - cy) < f.size * 0.5);
+      if (hit) hit.n++; else found.push({ x: cx, y: cy, size, n: 1 });
+    }
+  }
+  const f = found.filter(v => v.n >= 2).sort((a, b) => b.n - a.n).slice(0, 12);
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  for (let i = 0; i < f.length; i++) for (let j = i + 1; j < f.length; j++) for (let k = j + 1; k < f.length; k++) {
+    const sz = [f[i].size, f[j].size, f[k].size]; if (Math.max(...sz) > Math.min(...sz) * 1.6) continue;
+    const [a, b, c] = [dist(f[i], f[j]), dist(f[i], f[k]), dist(f[j], f[k])].sort((p, q) => p - q);
+    const diag = Math.hypot(a, b);            // two equal sides and a diagonal: a right-angled corner
+    if (a >= Math.max(...sz) * 1.5 && b < a * 1.3 && c > diag * 0.8 && c < diag * 1.2) return true;
+  }
+  return false;
+}
+
+// People detection runs on this computer with a small open model (MediaPipe tasks-vision 0.10.14,
+// EfficientDet-Lite0). The copies in vendor/mediapipe are used when the page is served over
+// http://localhost (see the Start launcher) so no internet is needed. A page opened straight from
+// disk (file://) is not allowed to load local modules, so there the same files come from the CDN.
+const VISION_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const DETECTOR_SOURCES = [
+  { where: 'local', lib: new URL('vendor/mediapipe/vision_bundle.mjs', location.href).href,
+    wasm: new URL('vendor/mediapipe/wasm', location.href).href,
+    model: new URL('vendor/mediapipe/efficientdet_lite0.tflite', location.href).href },
+  { where: 'online', lib: VISION_CDN + '/vision_bundle.mjs', wasm: VISION_CDN + '/wasm',
+    model: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite' },
+].slice(location.protocol === 'file:' ? 1 : 0);
+let detectorLoading = null;
+function loadDetector() {                   // one load at a time; a failed load can be retried
+  if (state.detector) return Promise.resolve();
+  if (!detectorLoading) detectorLoading = createDetector().finally(() => { detectorLoading = null; });
+  return detectorLoading;
+}
+async function createDetector() {
+  let lastError;
+  for (const src of DETECTOR_SOURCES) {
+    try { await createDetectorFrom(src); state.detectorSource = src.where; return; } catch (e) { lastError = e; }
+  }
+  throw lastError;
+}
+async function createDetectorFrom(src) {
+  const { FilesetResolver, ObjectDetector } = await import(src.lib);
+  const fileset = await FilesetResolver.forVisionTasks(src.wasm);
+  const probe = Object.assign(document.createElement('canvas'), { width: 64, height: 64 });
+  probe.getContext('2d').fillRect(0, 0, 64, 64);
+  for (const delegate of ['GPU', 'CPU']) {  // GPU is faster; fall back if it cannot be created or cannot run
+    let det;
+    try {
+      det = await ObjectDetector.createFromOptions(fileset, { baseOptions: { modelAssetPath: src.model, delegate },
+        runningMode: 'IMAGE', scoreThreshold: 0.45, categoryAllowlist: ['person'] });
+      det.detect(probe);
+      state.detector = det; return;
+    } catch (e) { try { det && det.close(); } catch {} if (delegate === 'CPU') throw e; }
+  }
+}
+async function hasPeople(bmp, w, h) {
+  const { b } = await shrink(bmp, w, h, 512);
+  try { return state.detector.detect(b).detections.length > 0; } finally { if (b !== bmp) b.close(); }
+}
+const kindOf = it => it.video ? 'video' : it.qr ? 'qr' : it.doc ? 'document'
+  : it.people === true ? 'people' : it.people === false ? 'nopeople' : 'photo';
+
+/* ---------- video ---------- */
+const once = (target, ok, ms = 20000) => new Promise((res, rej) => {
+  const done = (f, v) => { clearTimeout(t); target.removeEventListener(ok, onOk); target.removeEventListener('error', onErr); f(v); };
+  const onOk = () => done(res), onErr = () => done(rej, new Error('cannot decode'));
+  const t = setTimeout(() => done(rej, new Error('timeout')), ms);
+  target.addEventListener(ok, onOk); target.addEventListener('error', onErr);
+});
+// Opens a video the browser can decode and hands fn a seek(fraction) helper.
+async function withVideo(file, fn) {
+  const url = URL.createObjectURL(file), v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto';
+  try {
+    const ready = once(v, 'loadeddata'); v.src = url; await ready;
+    if (!isFinite(v.duration)) { const s = once(v, 'seeked'); v.currentTime = 1e9; await s; }   // recordings without a stored length
+    if (!isFinite(v.duration) || !v.videoWidth) throw new Error('not a playable video');
+    return await fn(v, async frac => { const s = once(v, 'seeked'); v.currentTime = v.duration * frac; await s; });
+  } finally { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); }
+}
+// Same idea as for images, but from three frames. Quality is resolution; equal resolutions tie
+// and the larger file (higher bitrate) is then preferred.
+async function videoFingerprint(file, ctx) {
+  return withVideo(file, async (v, seek) => {
+    const w = v.videoWidth, h = v.videoHeight, duration = v.duration;
+    const vec = new Uint8Array(VEC * VFRAMES.length); let sum = 0, j = 0;
+    for (const f of VFRAMES) {
+      await seek(f);
+      const small = await createImageBitmap(v, { resizeWidth: N, resizeHeight: N, resizeQuality: 'high' });
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, N, N); ctx.drawImage(small, 0, 0); small.close();
+      const d = ctx.getImageData(0, 0, N, N).data;
+      for (let i = 0; i < d.length; i += 4) { vec[j++] = d[i]; vec[j++] = d[i + 1]; vec[j++] = d[i + 2]; sum += d[i] + d[i + 1] + d[i + 2]; }
+    }
+    const mean = sum / vec.length; let spread = 0;
+    for (let i = 0; i < vec.length; i++) spread += Math.abs(vec[i] - mean);
+    return { w, h, q: w * h, vec, mean, contrast: spread / vec.length, doc: false, duration };
+  });
+}
+const fmtTime = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+// Decode the image and shrink it to a tiny RGB grid. Two pictures with the same content
+// produce (nearly) the same grid regardless of file name, format, compression or size.
+// Quality = how much real detail the file holds: sharpness measured on full-resolution samples,
+// scaled by image size, and reduced when JPEG-style 8x8 block artifacts are visible. An enlarged
+// or heavily compressed copy therefore scores below the original even if it has more pixels.
+function quality(bmp, w, h, ctx) {
+  const c = Math.min(QC, w, h);
+  if (c < 4) return { q: 0, flat: 0, sharp: 0 };
+  let inner = 0, ni = 0, edge = 0, ne = 0, flat = 0, sharp = 0;
+  const L = new Float32Array(c * c);
+  for (const fy of [1 / 6, 0.5, 5 / 6]) for (const fx of [1 / 6, 0.5, 5 / 6]) {
+    let sx = Math.max(0, Math.min(w - c, Math.round(w * fx - c / 2))); sx -= sx % 8;
+    let sy = Math.max(0, Math.min(h - c, Math.round(h * fy - c / 2))); sy -= sy % 8;
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c, c); ctx.drawImage(bmp, sx, sy, c, c, 0, 0, c, c);
+    const d = ctx.getImageData(0, 0, c, c).data;
+    for (let i = 0, j = 0; j < c * c; i += 4, j++) L[j] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+    for (let y = 0; y < c; y++) for (let x = 0; x < c; x++) {
+      const i = y * c + x;
+      if (x < c - 1) { const v = Math.abs(L[i + 1] - L[i]); if (v <= 1.5) flat++; else if (v >= 50) sharp++; if ((sx + x) % 8 === 7) { edge += v; ne++; } else { inner += v; ni++; } }
+      if (y < c - 1) { const v = Math.abs(L[i + c] - L[i]); if (v <= 1.5) flat++; else if (v >= 50) sharp++; if ((sy + y) % 8 === 7) { edge += v; ne++; } else { inner += v; ni++; } }
+    }
+  }
+  const g = ni ? inner / ni : 0;
+  const blockiness = ne ? Math.min(3, Math.max(1, (edge / ne + 0.5) / (g + 0.5))) : 1;
+  // flat / sharp: share of full-resolution pixel steps that are perfectly smooth / hard edges.
+  // Screenshots of text are almost all flat with a few hard edges; photos are neither.
+  const n = ni + ne || 1;
+  return { q: g * Math.sqrt(w * h) / Math.pow(blockiness, 1.5), flat: flat / n, sharp: sharp / n };
+}
+
+async function fingerprint(file, ctx, dctx, qctx) {
+  const bmp = await createImageBitmap(file);
+  const w = bmp.width, h = bmp.height;
+  let small, mid;
+  try {
+    const ql = quality(bmp, w, h, qctx), q = ql.q;
+    small = await createImageBitmap(bmp, { resizeWidth: N, resizeHeight: N, resizeQuality: 'high' });
+    mid = await createImageBitmap(bmp, { resizeWidth: DN, resizeHeight: DN, resizeQuality: 'high' });
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, N, N); ctx.drawImage(small, 0, 0);
+  const d = ctx.getImageData(0, 0, N, N).data, vec = new Uint8Array(VEC);
+  let sum = 0;
+  for (let i = 0, j = 0; i < d.length; i += 4) {
+    vec[j++] = d[i]; vec[j++] = d[i + 1]; vec[j++] = d[i + 2]; sum += d[i] + d[i + 1] + d[i + 2];
+  }
+  dctx.fillStyle = '#fff'; dctx.fillRect(0, 0, DN, DN); dctx.drawImage(mid, 0, 0);
+  const mean = sum / VEC; let spread = 0;
+  for (let j = 0; j < VEC; j++) spread += Math.abs(vec[j] - mean);
+  const out = { w, h, q, vec, mean, contrast: spread / VEC, ...classify(dctx.getImageData(0, 0, DN, DN).data, ql) };
+  try {     // content category, used by Browse: QR codes among documents, people among photos
+    if (out.doc) out.qr = await findQR(bmp, w, h);
+    else if (state.usePeople) out.people = await hasPeople(bmp, w, h);
+  } catch { /* leave unclassified */ }
+  return out;
+  } finally { bmp.close(); if (small) small.close(); if (mid) mid.close(); }
+}
+
+// Documents, scans, text screenshots and QR codes are mostly "paper" (light, colourless) with
+// "ink" (dark, colourless) and almost no colour. For those we keep a grayscale sample so they
+// can be compared by their ink pattern; a 16x16 thumbnail makes every text page look alike.
+function classify(d, ql) {
+  const luma = new Uint8Array(DLEN), hist = new Uint32Array(256);
+  let colourful = 0, total = 0;
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b), y = (r * 299 + g * 587 + b * 114) / 1000;
+    luma[j] = y; total += y;
+    if (chroma >= 60) colourful++; else hist[luma[j]]++;
+  }
+  // The "paper": the largest set of colourless pixels sharing nearly one brightness (a 40-level
+  // band). A document has a big, flat, light background (white, cream or grey); coloured frames,
+  // logos and letterheads are allowed as long as they are not most of the image.
+  const BAND = 40;
+  let win = 0; for (let v = 0; v < BAND; v++) win += hist[v];
+  let paper = win, at = 0;
+  for (let v = BAND; v < 256; v++) { win += hist[v] - hist[v - BAND]; if (win > paper) { paper = win; at = v - BAND + 1; } }
+  const plain = colourful < DLEN * 0.40 && paper >= DLEN * 0.45;
+  // Light background: a document. Dark background: only if it is also pixel-flat with hard edges
+  // at full resolution (a dark-mode screenshot of text), which a night photo is not.
+  const doc = plain && (at + BAND / 2 > 110 || (ql.flat >= 0.6 && ql.sharp >= 0.004));
+  if (!doc) return { doc: false };
+  const avg = total / DLEN; let dev = 0;
+  for (let j = 0; j < DLEN; j++) dev += Math.abs(luma[j] - avg);
+  return { doc: true, luma, dev };
+}
+
+// Every pair whose fingerprints differ by less than the loosest threshold, with its distance.
+async function findPairs(items) {
+  const a = items.slice().sort((x, y) => x.mean - y.mean);
+  const pairs = [], maxMean = (1 - MIN_SIM) * 255;
+  let t = performance.now();
+  for (let i = 0; i < a.length; i++) {
+    const A = a[i], va = A.vec, ra = A.w / A.h;
+    for (let j = i + 1; j < a.length; j++) {
+      const B = a[j];
+      if (B.mean - A.mean > maxMean) break;          // brightness too different: no later one can match
+      const rb = B.w / B.h;
+      if (Math.abs(ra - rb) > 0.03 * Math.max(ra, rb)) continue;   // different shape
+      if (!A.video !== !B.video) continue;             // images only match images, videos only videos
+      if (A.video && Math.abs(A.duration - B.duration) > Math.max(1, 0.02 * Math.max(A.duration, B.duration))) continue;
+      const vb = B.vec, len = va.length, cap = LOOSE * len / VEC; let s = 0, k = 0;
+      for (; k < len; k++) { s += Math.abs(va[k] - vb[k]); if (s > cap) break; }
+      if (k < len) continue;
+      s = s * VEC / len;                               // average over the sampled frames
+      // Dark or low-contrast pictures differ little in absolute terms, so unrelated ones can look
+      // alike. Count their differences more heavily (up to 4x) to keep them apart.
+      s *= Math.min(4, Math.max(1, 32 / ((A.contrast + B.contrast) / 2 + 0.01)));
+      if (s > LOOSE) continue;
+      if (A.doc && B.doc) {       // two documents: also require the ink patterns to line up
+        const la = A.luma, lb = B.luma; let diff = 0;
+        for (let m = 0; m < DLEN; m++) diff += Math.abs(la[m] - lb[m]);
+        const mismatch = diff / (A.dev + B.dev + DLEN * 2);     // 0 = same page, ~1 = unrelated pages
+        s = mismatch * mismatch * 255 * VEC;                    // replaces the thumbnail distance
+        if (s > LOOSE) continue;
+      }
+      pairs.push([A, B, s]);
+    }
+    if (performance.now() - t > 30) {
+      setProgress('Comparing…', i / a.length);
+      await new Promise(r => setTimeout(r));
+      if (state.cancel) throw new Error('cancelled');
+      t = performance.now();
+    }
+  }
+  return pairs;
+}
+
+async function startScan() {
+  if (state.busy) return;
+  state.busy = true; state.cancel = false; state.items = []; state.pairs = []; state.groups = []; state.skipped = 0;
+  $('#results').hidden = true; $('#progressPanel').hidden = false; $('#pick').disabled = true; $('#rescan').hidden = true;
+  const recursive = $('#recursive').checked; state.videos = $('#videos').checked;
+  try {
+    state.usePeople = false; state.browseKind = 'all';
+    if ($('#people').checked) {
+      setProgress('Loading people detector…');
+      try { await Promise.race([loadDetector(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 45000))]);
+        state.usePeople = !!state.detector; }
+      catch { toast('People detection could not be loaded. Scanning without it.'); }
+    }
+    setProgress('Looking for files…');
+    const entries = [];
+    if (state.root) {
+      for await (const e of walk(state.root, '', recursive)) {
+        entries.push(e);
+        if (entries.length % 100 === 0) setProgress(`Looking for files… ${fmt(entries.length)} found`);
+        if (state.cancel) throw new Error('cancelled');
+      }
+    } else {
+      for (const f of state.files) {
+        const path = f.webkitRelativePath.split('/').slice(1).join('/') || f.name;
+        if (!wanted(f.name) || path.split('/').includes(TRASH)) continue;
+        if (!recursive && path.includes('/')) continue;
+        entries.push({ name: f.name, path, file: f, video: VID_EXT.test(f.name) });
+      }
+    }
+    let next = 0, done = 0;
+    const worker = async () => {
+      const ctx = makeCtx(), dctx = makeCtx(DN), qctx = makeCtx(QC);
+      while (next < entries.length && !state.cancel) {
+        const e = entries[next++];
+        try {
+          const file = await getFile(e);
+          const fp = e.video ? await videoFingerprint(file, ctx) : await fingerprint(file, ctx, dctx, qctx);
+          state.items.push({ ...e, size: file.size, mtime: file.lastModified, ...fp, keep: true, removed: false });
+        } catch { state.skipped++; }
+        done++;
+        if (done % 5 === 0 || done === entries.length)
+          setProgress(`Reading files… ${fmt(done)} of ${fmt(entries.length)}`, done / entries.length);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, navigator.hardwareConcurrency || 4) }, worker));
+    if (state.cancel) throw new Error('cancelled');
+    state.pairs = await findPairs(state.items);
+    buildGroups(); render(); showTab('dup');
+    $('#results').hidden = false;
+  } catch (err) {
+    toast(err.message === 'cancelled' ? 'Scan cancelled.' : 'Scan failed: ' + err.message);
+  } finally {
+    state.busy = false; $('#progressPanel').hidden = true; $('#pick').disabled = false;
+    $('#rescan').hidden = !(state.root || state.files);
+  }
+}
+
+/* ---------- grouping ---------- */
+function buildGroups() {
+  const limit = (1 - state.sim) * 255 * VEC + 1e-6;
+  const parent = new Map();
+  const find = x => { let r = x; while (parent.get(r) !== r) r = parent.get(r);
+    while (parent.get(x) !== r) { const n = parent.get(x); parent.set(x, r); x = n; } return r; };
+  const linked = [];
+  for (const p of state.pairs) {
+    const [A, B, s] = p;
+    if (s > limit || A.removed || B.removed) continue;
+    if (!state.includeDocs && (A.doc || B.doc)) continue;
+    if (!parent.has(A)) parent.set(A, A);
+    if (!parent.has(B)) parent.set(B, B);
+    parent.set(find(A), find(B)); linked.push(p);
+  }
+  const byRoot = new Map();
+  for (const it of parent.keys()) {
+    const r = find(it); if (!byRoot.has(r)) byRoot.set(r, { items: [], worst: 0 }); byRoot.get(r).items.push(it);
+  }
+  for (const [A, , s] of linked) { const g = byRoot.get(find(A)); if (s > g.worst) g.worst = s; }
+  state.groups = [...byRoot.values()].map(g => {
+    // Best quality first. Copies within 10% of the top score count as equally good; among those
+    // prefer a lossless format, then more pixels, larger file, older file.
+    g.top = Math.max(...g.items.map(i => i.q));
+    const tier = i => i.q >= g.top * 0.9 ? 1 : 0, lossless = i => LOSSLESS.test(i.name) ? 1 : 0;
+    g.items.sort((a, b) => tier(b) - tier(a) || (tier(a) ? lossless(b) - lossless(a) : b.q - a.q)
+      || b.w * b.h - a.w * a.h || b.size - a.size || a.mtime - b.mtime || a.path.length - b.path.length);
+    g.items.forEach((it, i) => it.keep = i === 0);
+    g.sim = 1 - g.worst / (255 * VEC);
+    return g;
+  }).sort((a, b) => b.sim - a.sim || b.items.length - a.items.length);
+}
+
+/* ---------- rendering ---------- */
+const thumbObserver = new IntersectionObserver(entries => {
+  for (const en of entries) if (en.isIntersecting) { thumbObserver.unobserve(en.target); drawThumb(en.target); }
+}, { rootMargin: '300px' });
+
+async function drawThumb(canvas) {
+  const it = canvas._item;
+  try {
+    const scale = Math.min(1, 380 / Math.max(it.w, it.h));
+    const tw = Math.max(1, Math.round(it.w * scale)), th = Math.max(1, Math.round(it.h * scale));
+    if (it.video) {
+      await withVideo(await getFile(it), async (v, seek) => { await seek(VFRAMES[0]);
+        canvas.width = tw; canvas.height = th; canvas.getContext('2d').drawImage(v, 0, 0, tw, th); });
+      return;
+    }
+    const bmp = await createImageBitmap(await getFile(it), { resizeWidth: tw, resizeHeight: th, resizeQuality: 'medium' });
+    canvas.width = tw; canvas.height = th; canvas.getContext('2d').drawImage(bmp, 0, 0); bmp.close();
+  } catch { /* file vanished or unreadable; leave blank */ }
+}
+
+function updateStats() {
+  let dupes = 0, bytes = 0;
+  for (const g of state.groups) for (const it of g.items) if (!it.keep) { dupes++; bytes += it.size; }
+  $('#sImages').textContent = fmt(state.items.filter(i => !i.removed).length);
+  $('#sGroups').textContent = fmt(state.groups.length);
+  $('#sDupes').textContent = fmt(dupes);
+  $('#sBytes').textContent = fmtBytes(bytes);
+  $('#docCount').textContent = `(${fmt(state.items.filter(i => i.doc && !i.removed).length)} found)`;
+  $('#mergeAll').disabled = !hasFS || !state.root || dupes === 0;
+  $('#empty').hidden = state.groups.length > 0;
+  $('#more').hidden = state.shown >= state.groups.length;
+  const sk = $('#skipped'); sk.hidden = !state.skipped;
+  sk.textContent = `${fmt(state.skipped)} file(s) could not be read (damaged, or a video format this browser cannot play) and were skipped.`;
+}
+
+function groupCard(g) {
+  const card = el('section', 'panel'); g.card = card;
+  const head = el('div', 'group-head');
+  const title = el('h2'); const pill = el('span', 'pill'); const info = el('span', 'muted small grow');
+  const btn = el('button', null, 'Merge group');
+  head.append(title, pill, info, btn);
+  const tiles = el('div', 'tiles');
+  const refresh = () => {
+    const rem = g.items.filter(i => !i.keep);
+    title.textContent = `${fmt(g.items.length)} matching ${g.items[0].video ? 'videos' : 'images'}`;
+    pill.textContent = g.sim >= 0.9995 ? 'identical' : Math.floor(g.sim * 100) + '% similar';
+    info.textContent = rem.length ? `removes ${fmt(rem.length)}, frees ${fmtBytes(rem.reduce((s, i) => s + i.size, 0))}` : 'nothing to remove';
+    btn.disabled = !hasFS || !state.root || !rem.length;
+  };
+  for (const it of g.items) {
+    const tile = el('div', 'tile'); tile.tabIndex = 0; tile.setAttribute('role', 'button');
+    const thumb = el('div', 'thumb'); const canvas = el('canvas'); canvas._item = it; thumbObserver.observe(canvas);
+    const badge = el('span', 'badge'); const zoom = el('button', 'zoom', 'View'); zoom.title = 'View full size';
+    thumb.append(canvas, badge, zoom);
+    const meta = el('div', 'meta'); const name = el('div', 'name', it.name); name.title = it.path;
+    const folder = it.path.slice(0, -it.name.length);
+    meta.append(name, el('div', 'sub', `${it.w}×${it.h} · ${it.video ? fmtTime(it.duration) + ' · ' : ''}${fmtBytes(it.size)} · ${new Date(it.mtime).toLocaleDateString()}`),
+      el('div', 'sub', !g.top || it.q >= g.top * 0.9 ? 'Quality: best in group' : `Quality: ${Math.round(it.q / g.top * 100)}% of best`),
+      el('div', 'sub', (it.doc ? 'QR / document · ' : '') + (folder ? folder : '(top folder)')));
+    tile.append(thumb, meta);
+    const paint = () => { tile.className = 'tile ' + (it.keep ? 'keep' : 'remove'); badge.textContent = it.keep ? 'Keep' : 'Remove';
+      tile.setAttribute('aria-pressed', String(it.keep)); tile.setAttribute('aria-label', `${it.name}: ${it.keep ? 'keep' : 'remove'}`); };
+    const toggle = () => {
+      if (it.keep && g.items.filter(i => i.keep).length === 1) { toast('At least one image in a group must be kept.'); return; }
+      it.keep = !it.keep; paint(); refresh(); updateStats();
+    };
+    tile.onclick = toggle;
+    tile.onkeydown = e => { if (e.target === tile && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(); } };
+    zoom.onclick = e => { e.stopPropagation(); openLightbox(it); };
+    paint(); tiles.append(tile);
+  }
+  btn.onclick = () => merge([g]);
+  refresh(); card.append(head, tiles);
+  return card;
+}
+
+function showMore() {
+  const end = Math.min(state.groups.length, state.shown + PAGE);
+  for (; state.shown < end; state.shown++) $('#groups').append(groupCard(state.groups[state.shown]));
+  updateStats();
+}
+function render() { $('#groups').replaceChildren(); state.shown = 0; showMore(); }
+
+async function openLightbox(it) {
+  try {
+    const url = URL.createObjectURL(await getFile(it));
+    const d = $('#lightbox'), img = $('#lightboxImg'), vid = $('#lightboxVid'), shown = it.video ? vid : img;
+    img.hidden = !!it.video; vid.hidden = !it.video; shown.src = url; $('#lightboxCap').textContent = it.path;
+    d.onclose = () => { if (it.video) vid.pause(); shown.removeAttribute('src'); if (it.video) vid.load(); URL.revokeObjectURL(url); };
+    d.showModal();
+  } catch { toast('Could not open that image.'); }
+}
+
+/* ---------- browse by content ---------- */
+const KINDS = [['all', 'All'], ['document', 'Documents'], ['qr', 'QR codes'], ['people', 'Photos with people'],
+  ['nopeople', 'Photos without people'], ['photo', 'Photos (people not checked)'], ['video', 'Videos']];
+const KIND_LABEL = { document: 'Document', qr: 'QR code', people: 'People', nopeople: 'No people', photo: 'Photo', video: 'Video' };
+const BROWSE_PAGE = 60;
+
+function renderBrowse() {
+  const live = state.items.filter(i => !i.removed), counts = { all: live.length };
+  for (const it of live) { const k = kindOf(it); counts[k] = (counts[k] || 0) + 1; }
+  const chips = $('#chips'); chips.replaceChildren();
+  for (const [kind, label] of KINDS) {
+    if ((kind === 'photo' || kind === 'video') && !counts[kind]) continue;     // only shown when they apply
+    if ((kind === 'people' || kind === 'nopeople') && !state.usePeople && !counts[kind]) continue;
+    const b = el('button', null, `${label} (${fmt(counts[kind] || 0)})`);
+    b.setAttribute('aria-pressed', String(kind === state.browseKind));
+    b.onclick = () => { state.browseKind = kind; renderBrowse(); };
+    chips.append(b);
+  }
+  const note = $('#peopleNote'); note.hidden = !counts.photo;
+  note.textContent = 'People detection was off or could not load for this scan, so photos are not split into with / without people. Tick “Detect people” and rescan.';
+  state.browseList = (state.browseKind === 'all' ? live : live.filter(i => kindOf(i) === state.browseKind))
+    .sort((a, b) => a.path.localeCompare(b.path));
+  state.browseShown = 0; $('#browseGrid').replaceChildren(); browseMore();
+}
+function browseMore() {
+  const end = Math.min(state.browseList.length, state.browseShown + BROWSE_PAGE);
+  for (; state.browseShown < end; state.browseShown++) $('#browseGrid').append(browseTile(state.browseList[state.browseShown]));
+  $('#browseMoreBtn').hidden = state.browseShown >= state.browseList.length;
+  $('#browseEmpty').hidden = state.browseList.length > 0;
+}
+function browseTile(it) {
+  const tile = el('div', 'tile plain'); tile.tabIndex = 0; tile.setAttribute('role', 'button');
+  tile.setAttribute('aria-label', `View ${it.name}`);
+  const thumb = el('div', 'thumb'), canvas = el('canvas'); canvas._item = it; thumbObserver.observe(canvas); thumb.append(canvas);
+  const meta = el('div', 'meta'), name = el('div', 'name', it.name); name.title = it.path;
+  const folder = it.path.slice(0, -it.name.length);
+  meta.append(name, el('div', 'sub', `${it.w}×${it.h} · ${it.video ? fmtTime(it.duration) + ' · ' : ''}${fmtBytes(it.size)}`),
+    el('div', 'sub', `${KIND_LABEL[kindOf(it)]} · ${folder || '(top folder)'}`));
+  tile.append(thumb, meta);
+  tile.onclick = () => openLightbox(it);
+  tile.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLightbox(it); } };
+  return tile;
+}
+function showTab(which) {
+  const browse = which === 'browse';
+  $('#dupView').hidden = browse; $('#browseView').hidden = !browse;
+  $('#tabDup').setAttribute('aria-selected', String(!browse)); $('#tabBrowse').setAttribute('aria-selected', String(browse));
+  if (browse) renderBrowse();
+}
+
+/* ---------- merging ---------- */
+async function uniqueName(dir, name) {
+  const dot = name.lastIndexOf('.'), base = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
+  for (let i = 0; ; i++) {
+    const candidate = i ? `${base} (${i})${ext}` : name;
+    try { await dir.getFileHandle(candidate); } catch (e) { if (e.name === 'NotFoundError') return candidate; throw e; }
+  }
+}
+async function removeItem(it, mode) {
+  if (mode === 'delete') { await it.dir.removeEntry(it.name); return; }
+  let dir = await state.root.getDirectoryHandle(TRASH, { create: true });
+  for (const part of it.path.split('/').slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
+  const name = await uniqueName(dir, it.name);
+  if (typeof it.handle.move === 'function') { try { await it.handle.move(dir, name); return; } catch { /* fall back to copy */ } }
+  const file = await it.handle.getFile();
+  const dest = await dir.getFileHandle(name, { create: true });
+  const w = await dest.createWritable(); await w.write(file); await w.close();
+  await it.dir.removeEntry(it.name);       // original is removed only after the copy is fully written
+}
+
+async function merge(groups) {
+  if (state.busy || !state.root) return;
+  const mode = $('#mode').value;
+  const targets = groups.flatMap(g => g.items.filter(i => !i.keep));
+  if (!targets.length) return;
+  const bytes = fmtBytes(targets.reduce((s, i) => s + i.size, 0));
+  if (mode === 'delete') {
+    if (!await ask('Delete duplicates permanently?', `${fmt(targets.length)} file(s) (${bytes}) will be deleted from disk. They do not go to the Recycle Bin and cannot be recovered.`, 'Delete permanently', true)) return;
+  } else if (groups.length > 1) {
+    if (!await ask('Merge all groups?', `${fmt(targets.length)} duplicate file(s) (${bytes}) in ${fmt(groups.length)} groups will be moved into the “${TRASH}” folder inside the folder you chose. The Keep images stay where they are.`, 'Merge all')) return;
+  }
+  if (state.root.requestPermission && await state.root.requestPermission({ mode: 'readwrite' }) !== 'granted') {
+    toast('Permission to change files in this folder was not granted.'); return;
+  }
+  state.busy = true; $('#progressPanel').hidden = false; state.cancel = false;
+  let ok = 0, failed = 0, n = 0;
+  for (const g of groups) {
+    if (state.cancel) break;
+    for (const it of g.items) {
+      if (it.keep) continue;
+      try { await removeItem(it, mode); it.removed = true; ok++; } catch (e) { failed++; console.error(it.path, e); }
+      setProgress(`Merging… ${fmt(++n)} of ${fmt(targets.length)}`, n / targets.length);
+    }
+    g.items = g.items.filter(i => !i.removed);
+    if (g.items.every(i => i.keep)) {            // fully merged: drop the group
+      state.groups.splice(state.groups.indexOf(g), 1);
+      if (g.card) { g.card.remove(); state.shown--; }
+    } else if (g.card) { const old = g.card; old.replaceWith(groupCard(g)); }
+  }
+  state.busy = false; $('#progressPanel').hidden = true;
+  if (!$('#browseView').hidden) renderBrowse();
+  if (failed) render(); else if (state.shown < PAGE) showMore(); else updateStats();
+  toast(`${fmt(ok)} duplicate(s) ${mode === 'delete' ? 'deleted' : `moved to “${TRASH}”`}` + (failed ? `, ${fmt(failed)} failed (file in use or missing).` : '.'));
+}
+
+/* ---------- wiring ---------- */
+$('#pick').onclick = async () => {
+  if (!hasFS) { $('#fallbackInput').click(); return; }
+  try { state.root = await window.showDirectoryPicker({ mode: 'readwrite' }); }
+  catch (e) { if (e.name !== 'AbortError') toast('Could not open folder: ' + e.message); return; }
+  state.files = null; $('#folderName').textContent = state.root.name; startScan();
+};
+$('#fallbackInput').onchange = e => {
+  const files = [...e.target.files]; if (!files.length) return;
+  state.files = files; state.root = null;
+  $('#folderName').textContent = files[0].webkitRelativePath.split('/')[0]; startScan();
+};
+$('#rescan').onclick = startScan;
+$('#cancel').onclick = () => { state.cancel = true; };
+$('#more').onclick = showMore;
+$('#browseMoreBtn').onclick = browseMore;
+$('#tabDup').onclick = () => showTab('dup');
+$('#tabBrowse').onclick = () => showTab('browse');
+$('#mergeAll').onclick = () => merge(state.groups.slice());
+$('#lightboxClose').onclick = () => $('#lightbox').close();
+$('#sim').oninput = e => {
+  const v = +e.target.value; state.sim = v / 100;
+  $('#simLabel').textContent = v === 100 ? 'identical' : v + '% similar';
+};
+$('#sim').onchange = () => { if (!state.busy) { buildGroups(); render(); } };
+$('#docs').onchange = e => { state.includeDocs = e.target.checked; if (!state.busy) { buildGroups(); render(); } };
+if (!hasFS) $('#compat').hidden = false;
+
+// Lets a folder handle be supplied programmatically (used for automated testing).
+window.dupeFinder = { state, scan: async handle => { state.root = handle; state.files = null;
+  $('#folderName').textContent = handle.name || 'folder'; await startScan(); } };
+</script>
+</body>
+</html>
