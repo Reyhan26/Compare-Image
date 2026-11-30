@@ -442,8 +442,10 @@ async function fingerprint(file, ctx, dctx, qctx) {
   for (let j = 0; j < VEC; j++) spread += Math.abs(vec[j] - mean);
   const out = { w, h, q, vec, mean, contrast: spread / VEC, ...classify(dctx.getImageData(0, 0, DN, DN).data, ql) };
   try {     // content category, used by Browse: QR codes among documents, people among photos
-    if (out.doc) out.qr = await findQR(bmp, w, h);
-    else if (state.usePeople) out.people = await hasPeople(bmp, w, h);
+    // A plain light background with a person in front (a white wall, a beach, a studio) is a
+    // photo, not a document. Screenshots showing a face also land with the people photos.
+    if (state.usePeople && (out.people = await hasPeople(bmp, w, h))) { out.doc = false; delete out.luma; }
+    else if (out.doc) out.qr = await findQR(bmp, w, h);
   } catch { /* leave unclassified */ }
   return out;
   } finally { bmp.close(); if (small) small.close(); if (mid) mid.close(); }
@@ -469,9 +471,11 @@ function classify(d, ql) {
   let paper = win, at = 0;
   for (let v = BAND; v < 256; v++) { win += hist[v] - hist[v - BAND]; if (win > paper) { paper = win; at = v - BAND + 1; } }
   const plain = colourful < DLEN * 0.40 && paper >= DLEN * 0.45;
-  // Light background: a document. Dark background: only if it is also pixel-flat with hard edges
-  // at full resolution (a dark-mode screenshot of text), which a night photo is not.
-  const doc = plain && (at + BAND / 2 > 110 || (ql.flat >= 0.6 && ql.sharp >= 0.004));
+  // Light background (paper is at least light grey, not a mid-grey wall or floor): a document.
+  // Dark background: only if it is almost entirely pixel-flat with hard edges at full resolution
+  // (a dark-mode screenshot). Compressed night photos have black skies that are fairly flat too,
+  // so the bar is high: on a real photo library they stayed below 0.82, screenshots above 0.85.
+  const doc = plain && (at + BAND / 2 > 150 || (ql.flat >= 0.85 && ql.sharp >= 0.004));
   if (!doc) return { doc: false };
   const avg = total / DLEN; let dev = 0;
   for (let j = 0; j < DLEN; j++) dev += Math.abs(luma[j] - avg);
