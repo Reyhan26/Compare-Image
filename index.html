@@ -248,6 +248,12 @@ const getFile = it => it.file ? Promise.resolve(it.file) : it.handle.getFile();
 let toastTimer;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.style.display = 'block';
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', 6000); }
+const fmtDur = s => { const t = Math.max(0, Math.round(s)); return t < 60 ? `${t} s` : `${Math.floor(t / 60)} min ${t % 60} s`; };
+// " · about 4 min left", once enough files are done for the estimate to mean something.
+const timeLeft = (t0, done, total) => {
+  const s = (Date.now() - t0) / 1000, left = s / done * (total - done);
+  return done < 10 || s < 3 || done >= total ? '' : left < 60 ? ' · less than a minute left' : ` · about ${Math.round(left / 60)} min left`;
+};
 function setProgress(text, frac) { $('#progressText').textContent = text;
   const b = $('#bar'); if (frac == null) b.removeAttribute('value'); else b.value = frac; }
 function makeCtx(n = N) {
@@ -593,6 +599,7 @@ async function startScan(append = false) {
       }
     }
     let next = 0, done = 0;
+    const t0 = Date.now();
     const worker = async () => {
       const ctx = makeCtx(), dctx = makeCtx(DN), qctx = makeCtx(QC);
       while (next < entries.length && !state.cancel) {
@@ -604,7 +611,7 @@ async function startScan(append = false) {
         } catch { state.skipped++; }
         done++;
         if (done % 5 === 0 || done === entries.length)
-          setProgress(`Reading files… ${fmt(done)} of ${fmt(entries.length)}`, done / entries.length);
+          setProgress(`Reading files… ${fmt(done)} of ${fmt(entries.length)}` + timeLeft(t0, done, entries.length), done / entries.length);
       }
     };
     await Promise.all(Array.from({ length: Math.min(IS_IOS ? 2 : 6, navigator.hardwareConcurrency || 4)   /* phones run short of memory */ }, worker));
@@ -1041,19 +1048,24 @@ $('#fallbackInput').onchange = e => {
    with nothing handed over at all. So the page says what it is waiting for, and if nothing arrives
    it says so and suggests smaller batches with Add more photos. */
 const BATCH_HINT = 'iPhone can fail to hand over very large selections. Try about 300 photos at a time, then use <b>Add more photos…</b> to add the next batch — they are all compared together.';
-let pickMode = null, pickTimer;
-function pickWait(html) { const n = $('#pickWait'); n.hidden = !html; if (html) n.innerHTML = html; }
+let pickMode = null, pickTimer, pickClock, pickStart = 0;
+function pickWait(html) { const n = $('#pickWait'); n.hidden = !html; if (html) n.innerHTML = html;
+  if (!html) clearInterval(pickClock); }
+// The waiting note counts up, so a long wait for the phone looks like progress rather than a hang.
+const WAIT_MSG = 'Waiting for your photos… <b id="pickElapsed"></b><br>If you chose a lot of them, your phone may take a few minutes to prepare them. Keep this page open.';
+const tickWait = () => { const e = $('#pickElapsed'); if (e) e.textContent = fmtDur((Date.now() - pickStart) / 1000); };
 function openPicker(mode) {
   if (state.busy) return;
-  pickMode = mode; clearTimeout(pickTimer);
-  pickWait('Waiting for your photos… If you chose a lot of them, your phone may take a few minutes to prepare them. Keep this page open.');
+  pickMode = mode; clearTimeout(pickTimer); clearInterval(pickClock);
+  pickStart = Date.now(); pickWait(WAIT_MSG); tickWait();
+  pickClock = setInterval(tickWait, 1000);
   $('#photoInput').click();
 }
 // Back on the page with the picker closed but still no photos: tell the user rather than look stuck.
 function pickerReturned() {
   if (!pickMode || document.visibilityState !== 'visible') return;
   clearTimeout(pickTimer);
-  pickTimer = setTimeout(() => { if (pickMode) pickWait('No photos have arrived yet. If your phone is still preparing them, keep waiting. ' + BATCH_HINT); }, 15000);
+  pickTimer = setTimeout(() => { if (pickMode) { pickWait(WAIT_MSG + '<br>' + BATCH_HINT); tickWait(); } }, 15000);
 }
 document.addEventListener('visibilitychange', pickerReturned);
 window.addEventListener('focus', pickerReturned);
@@ -1062,7 +1074,7 @@ $('#addPhotos').onclick = () => openPicker('add');
 $('#photoInput').addEventListener('cancel', () => { pickMode = null; clearTimeout(pickTimer); pickWait(''); });
 $('#photoInput').onchange = e => {
   const files = [...e.target.files], mode = pickMode; e.target.value = '';     // so choosing the same photos again still fires
-  pickMode = null; clearTimeout(pickTimer);
+  pickMode = null; clearTimeout(pickTimer); clearInterval(pickClock);
   if (!files.length) { pickWait('Your phone did not hand over any photos. ' + BATCH_HINT); return; }
   pickWait('');
   if (state.busy) return;
@@ -1077,7 +1089,7 @@ $('#photoInput').onchange = e => {
    A copy kept on the home screen can keep running an old version. The live page is fetched now and
    then (bypassing the cache); if its APP_VERSION differs, a banner offers to refresh.
    Bump APP_VERSION with every change that is deployed. */
-const APP_VERSION = '2026-12-01.1';
+const APP_VERSION = '2026-12-01.2';
 let lastCheck = 0;
 async function checkForUpdate() {
   if (location.protocol === 'file:' || Date.now() - lastCheck < 60000) return;
@@ -1120,6 +1132,11 @@ if (IS_IOS) {                    // iPhone and iPad: picking photos is the way i
   $('#pick').hidden = $('#recursiveLabel').hidden = true;
   $('#pickPhotos').className = 'primary';
 } else if (!hasFS) $('#compat').hidden = false;
+// People detection is about half of the scan time and, on a phone, a download over mobile data, so
+// iPhone and iPad start with it off. Whatever the user picks is remembered on this device.
+try { const p = localStorage.getItem('detectPeople'); $('#people').checked = p == null ? !IS_IOS : p === '1'; }
+catch { $('#people').checked = !IS_IOS; }
+$('#people').addEventListener('change', e => { try { localStorage.setItem('detectPeople', e.target.checked ? '1' : '0'); } catch {} });
 
 // Lets a folder handle be supplied programmatically (used for automated testing).
 window.dupeFinder = { state, scan: async handle => { state.root = handle; state.files = null; state.picked = false;
