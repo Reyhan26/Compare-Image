@@ -88,11 +88,16 @@
   .tile .pick { position: absolute; top: 8px; left: 8px; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); cursor: pointer; }
   input[type=text] { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; width: 100%; }
   #moveTarget { max-width: 100%; }
+  .note.update { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
+  <div id="updateBar" class="note update" role="status" hidden>
+    <span class="grow">A new version of this app is available.</span>
+    <button id="updateBtn" class="primary">Refresh</button>
+  </div>
   <h1 class="brand"><img src="logo.svg" alt="" width="40" height="40">Duplicate Image Finder</h1>
   <p class="lead">Finds duplicate pictures and videos in a folder or a set of photos by comparing what they look like, not their file names.
     Everything runs in your browser — no image leaves your device.</p>
@@ -101,6 +106,7 @@
     <div class="row">
       <button id="pick" class="primary">Choose folder…</button>
       <button id="pickPhotos">Choose photos…</button>
+      <button id="addPhotos" hidden>Add more photos…</button>
       <label id="recursiveLabel"><input type="checkbox" id="recursive" checked> Include subfolders</label>
       <label><input type="checkbox" id="videos" checked> Include videos</label>
       <label title="Used by Browse by content. Runs on this computer; your images are never uploaded. Started with the Start launcher it works offline; opened directly as a file it loads the detector from the internet."><input type="checkbox" id="people" checked> Detect people</label>
@@ -114,6 +120,7 @@
       To merge duplicates, open this page in Chrome or Edge on a computer.</div>
     <div id="photoNote" class="note" hidden>Chosen photos can be compared but not changed. Delete the ones marked
       <b>Remove</b> yourself, for example in your Photos app.</div>
+    <div id="pickWait" class="note" hidden></div>
   </section>
 
   <section class="panel" id="progressPanel" hidden>
@@ -547,12 +554,16 @@ async function findPairs(items) {
   return pairs;
 }
 
-async function startScan() {
+// append: only the files in `state.files` not scanned yet are read, and added to the current results
+// (picking photos in batches, since iPhone can fail to hand over a very large selection at once).
+async function startScan(append = false) {
   if (state.busy) return;
-  state.busy = true; state.cancel = false; $('#pickPhotos').disabled = true;
+  state.busy = true; state.cancel = false; $('#pickPhotos').disabled = $('#addPhotos').disabled = true;
   $('#photoNote').hidden = !state.picked; $('#compat').hidden = state.picked || hasFS || IS_IOS; $('#modeLabel').hidden = $('#mergeAll').hidden = $('#mergeHelp').hidden = state.picked;
-  state.items = []; state.pairs = []; state.groups = []; state.skipped = 0; state.sel.clear(); state.selAnchor = -1;
-  $('#results').hidden = true; $('#progressPanel').hidden = false; $('#pick').disabled = true; $('#rescan').hidden = true;
+  const before = append ? state.items.length : 0, seen = new Set(append ? state.items.map(fileKey) : []);
+  if (!append) { state.items = []; state.skipped = 0; }
+  state.pairs = []; state.groups = []; state.sel.clear(); state.selAnchor = -1;
+  $('#results').hidden = true; $('#progressPanel').hidden = false; $('#pick').disabled = true; $('#rescan').hidden = $('#addPhotos').hidden = true;
   const recursive = $('#recursive').checked; state.videos = $('#videos').checked;
   try {
     state.usePeople = false; state.browseKind = 'all';
@@ -577,6 +588,7 @@ async function startScan() {
         const ok = wanted(f.name) || (state.picked && (f.type.startsWith('image/') || (state.videos && f.type.startsWith('video/'))));
         if (!ok || path.split('/').includes(TRASH)) continue;
         if (!recursive && path.includes('/')) continue;
+        if (seen.has(fileKey(f))) continue;      // already scanned in an earlier batch
         entries.push({ name: f.name, path, file: f, video: f.type.startsWith('video/') || VID_EXT.test(f.name) });
       }
     }
@@ -602,11 +614,18 @@ async function startScan() {
     $('#results').hidden = false;
   } catch (err) {
     toast(err.message === 'cancelled' ? 'Scan cancelled.' : 'Scan failed: ' + err.message);
+    if (append && before) {          // keep the earlier batches' results as they were
+      state.items.length = before;
+      try { state.pairs = await findPairs(state.items); buildGroups(); render(); $('#results').hidden = false; } catch { /* leave hidden */ }
+    }
   } finally {
-    state.busy = false; $('#progressPanel').hidden = true; $('#pick').disabled = $('#pickPhotos').disabled = false;
+    state.busy = false; $('#progressPanel').hidden = true; $('#pick').disabled = $('#pickPhotos').disabled = $('#addPhotos').disabled = false;
     $('#rescan').hidden = !(state.root || state.files);
+    $('#addPhotos').hidden = !(state.picked && state.items.length);
   }
 }
+// The same photo picked again in a later batch has the same name, size and date.
+const fileKey = f => `${f.name}|${f.size}|${f.lastModified ?? f.mtime}`;
 
 /* ---------- grouping ---------- */
 function buildGroups() {
@@ -1017,14 +1036,66 @@ $('#fallbackInput').onchange = e => {
   state.files = files; state.root = null; state.picked = false;
   $('#folderName').textContent = files[0].webkitRelativePath.split('/')[0]; startScan();
 };
-$('#pickPhotos').onclick = () => $('#photoInput').click();
+/* Choosing photos. iPhone first copies every chosen photo (converting HEIC to JPEG) before the page
+   gets any of them, which can take minutes for a large selection, and a very large selection can fail
+   with nothing handed over at all. So the page says what it is waiting for, and if nothing arrives
+   it says so and suggests smaller batches with Add more photos. */
+const BATCH_HINT = 'iPhone can fail to hand over very large selections. Try about 300 photos at a time, then use <b>Add more photos…</b> to add the next batch — they are all compared together.';
+let pickMode = null, pickTimer;
+function pickWait(html) { const n = $('#pickWait'); n.hidden = !html; if (html) n.innerHTML = html; }
+function openPicker(mode) {
+  if (state.busy) return;
+  pickMode = mode; clearTimeout(pickTimer);
+  pickWait('Waiting for your photos… If you chose a lot of them, your phone may take a few minutes to prepare them. Keep this page open.');
+  $('#photoInput').click();
+}
+// Back on the page with the picker closed but still no photos: tell the user rather than look stuck.
+function pickerReturned() {
+  if (!pickMode || document.visibilityState !== 'visible') return;
+  clearTimeout(pickTimer);
+  pickTimer = setTimeout(() => { if (pickMode) pickWait('No photos have arrived yet. If your phone is still preparing them, keep waiting. ' + BATCH_HINT); }, 15000);
+}
+document.addEventListener('visibilitychange', pickerReturned);
+window.addEventListener('focus', pickerReturned);
+$('#pickPhotos').onclick = () => openPicker('new');
+$('#addPhotos').onclick = () => openPicker('add');
+$('#photoInput').addEventListener('cancel', () => { pickMode = null; clearTimeout(pickTimer); pickWait(''); });
 $('#photoInput').onchange = e => {
-  const files = [...e.target.files]; e.target.value = '';     // so choosing the same photos again still fires
-  if (!files.length || state.busy) return;
-  state.files = files; state.root = null; state.picked = true;
-  $('#folderName').textContent = `${fmt(files.length)} chosen file(s)`; startScan();
+  const files = [...e.target.files], mode = pickMode; e.target.value = '';     // so choosing the same photos again still fires
+  pickMode = null; clearTimeout(pickTimer);
+  if (!files.length) { pickWait('Your phone did not hand over any photos. ' + BATCH_HINT); return; }
+  pickWait('');
+  if (state.busy) return;
+  const add = mode === 'add' && state.picked && state.files && state.items.length;
+  if (add) { const have = new Set(state.files.map(fileKey)); state.files = state.files.concat(files.filter(f => !have.has(fileKey(f)))); }
+  else state.files = files;
+  state.root = null; state.picked = true;
+  $('#folderName').textContent = `${fmt(state.files.length)} chosen file(s)`; startScan(!!add);
 };
-$('#rescan').onclick = startScan;
+
+/* ---------- update check ----------
+   A copy kept on the home screen can keep running an old version. The live page is fetched now and
+   then (bypassing the cache); if its APP_VERSION differs, a banner offers to refresh.
+   Bump APP_VERSION with every change that is deployed. */
+const APP_VERSION = '2026-12-01.1';
+let lastCheck = 0;
+async function checkForUpdate() {
+  if (location.protocol === 'file:' || Date.now() - lastCheck < 60000) return;
+  lastCheck = Date.now();
+  try {
+    const r = await fetch(location.pathname + '?v=' + Date.now(), { cache: 'no-store' });
+    const live = r.ok && (await r.text()).match(/const APP_VERSION = '([\w.-]+)';/);
+    if (live && live[1] !== APP_VERSION) $('#updateBar').hidden = false;
+  } catch { /* offline: try again later */ }
+}
+$('#updateBtn').onclick = () => {
+  if ((state.busy || state.items.length) && !confirm('Refreshing clears the current results. Refresh now?')) return;
+  location.reload();
+};
+checkForUpdate();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+setInterval(checkForUpdate, 30 * 60000);
+$('#rescan').onclick = () => startScan();
 $('#cancel').onclick = () => { state.cancel = true; };
 $('#more').onclick = showMore;
 $('#browseMoreBtn').onclick = browseMore;
