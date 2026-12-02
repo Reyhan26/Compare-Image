@@ -341,6 +341,91 @@ function hasFinderPatterns(d, w, h) {
   return false;
 }
 
+// A document is something you read: it has lines of text. A plain background alone is not enough
+// (wallpapers, drawings, logos, a photo of a white wall), so look for the text itself: many small
+// marks of similar height sitting side by side in rows.
+const textCtx = makeCtx(1024);
+// At least 3 lines and 50 letters, and a quarter of all small marks in the picture must belong to
+// such lines. On textured photos only a few percent do; on pages and screenshots most do.
+const TEXT_MIN_LINES = 3, TEXT_MIN_CHARS = 50, TEXT_MIN_SHARE = 0.25;
+async function findText(bmp, w, h) {
+  const { b, tw, th } = await shrink(bmp, w, h, 1024);
+  try { textCtx.fillStyle = '#fff'; textCtx.fillRect(0, 0, tw, th); textCtx.drawImage(b, 0, 0); }
+  finally { if (b !== bmp) b.close(); }
+  const t = textStats(textCtx.getImageData(0, 0, tw, th).data, tw, th);
+  return t.lines >= TEXT_MIN_LINES && t.chars >= TEXT_MIN_CHARS && t.share >= TEXT_MIN_SHARE;
+}
+function textStats(d, w, h) {
+  const n = w * h, g = new Uint8Array(n), W1 = w + 1, integ = new Uint32Array(W1 * (h + 1));
+  for (let y = 0, i = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++, i++) {
+      row += g[i] = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000;
+      integ[(y + 1) * W1 + x + 1] = integ[y * W1 + x + 1] + row;
+    }
+  }
+  // "Ink" = pixels that stand out from their surroundings, light on dark or dark on light. Comparing
+  // with the local average copes with uneven lighting on a photographed page.
+  const R = 12, ink = new Uint8Array(n);
+  for (let y = 0, i = 0; y < h; y++) {
+    const y0 = Math.max(0, y - R), y1 = Math.min(h, y + R + 1);
+    for (let x = 0; x < w; x++, i++) {
+      const x0 = Math.max(0, x - R), x1 = Math.min(w, x + R + 1);
+      const sum = integ[y1 * W1 + x1] - integ[y0 * W1 + x1] - integ[y1 * W1 + x0] + integ[y0 * W1 + x0];
+      const dv = g[i] - sum / ((y1 - y0) * (x1 - x0));
+      if (dv < -28) ink[i] = 1; else if (dv > 28) ink[i] = 2;     // darker / lighter marks are kept apart
+    }
+  }
+  // Connected blobs of ink that are the size of a letter or a word.
+  const stack = new Int32Array(n), marks = [];
+  for (let s = 0; s < n; s++) {
+    const v = ink[s]; if (!v) continue;
+    let sp = 0, x0 = w, x1 = 0, y0 = h, y1 = 0, area = 0; ink[s] = 0; stack[sp++] = s;
+    while (sp) {
+      const p = stack[--sp], x = p % w, y = (p - x) / w; area++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let ny = Math.max(0, y - 1); ny <= Math.min(h - 1, y + 1); ny++)
+        for (let nx = Math.max(0, x - 1); nx <= Math.min(w - 1, x + 1); nx++) {
+          const q = ny * w + nx; if (ink[q] === v) { ink[q] = 0; stack[sp++] = q; }
+        }
+    }
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    if (bh >= 4 && bh <= 64 && bw >= 2 && bw <= bh * 20 && area >= 6) marks.push({ x0, x1, y0, y1, w: bw, h: bh });
+  }
+  if (marks.length > 8000) return { lines: 0, chars: 0, marks: marks.length };   // a texture, not writing
+  // Chain each mark to its neighbour on the right when both sit on the same line at a similar size.
+  marks.sort((a, b) => a.x0 - b.x0);
+  const parent = marks.map((_, i) => i), find = i => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+  for (let i = 0; i < marks.length; i++) {
+    const a = marks[i];
+    for (let j = i + 1; j < marks.length; j++) {
+      const b = marks[j], gap = b.x0 - a.x1;
+      if (gap > 80) break;
+      if (gap > 1.2 * Math.max(a.h, b.h) + 2 || Math.max(a.h, b.h) > 2 * Math.min(a.h, b.h)) continue;
+      if (Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) + 1 < 0.5 * Math.min(a.h, b.h)) continue;
+      parent[find(j)] = find(i); break;
+    }
+  }
+  const chains = new Map();
+  marks.forEach((m, i) => { const r = find(i); if (!chains.has(r)) chains.set(r, []); chains.get(r).push(m); });
+  // A chain is a line of writing when its marks sit on one straight line and are about the same
+  // height. Texture (grass, gravel, foliage) also chains up, but raggedly.
+  let lines = 0, chars = 0, inLines = 0;
+  for (const c of chains.values()) {
+    const k = c.length; if (k < 3) continue;
+    let sx = 0, sy = 0, sh = 0, cc = 0;
+    for (const m of c) { sx += (m.x0 + m.x1) / 2; sy += (m.y0 + m.y1) / 2; sh += m.h; cc += Math.max(1, Math.round(m.w / m.h)); }  // a word blob counts as several letters
+    if (cc < 6) continue;
+    const mx = sx / k, my = sy / k, mh = sh / k; let sxx = 0, sxy = 0, vh = 0;
+    for (const m of c) { const dx = (m.x0 + m.x1) / 2 - mx; sxx += dx * dx; sxy += dx * ((m.y0 + m.y1) / 2 - my); vh += (m.h - mh) ** 2; }
+    const slope = sxx ? sxy / sxx : 0; let res = 0;
+    for (const m of c) res += ((m.y0 + m.y1) / 2 - my - slope * ((m.x0 + m.x1) / 2 - mx)) ** 2;
+    if (Math.abs(slope) > 0.35 || Math.sqrt(res / k) > 0.22 * mh || Math.sqrt(vh / k) > 0.35 * mh) continue;
+    lines++; chars += cc; inLines += k;
+  }
+  return { lines, chars, marks: marks.length, share: marks.length ? inLines / marks.length : 0 };
+}
+
 // People detection runs on this computer with a small open model (MediaPipe tasks-vision 0.10.14,
 // EfficientDet-Lite0). The copies in vendor/mediapipe are used when the page is served over
 // http://localhost (see the Start launcher) so no internet is needed. A page opened straight from
@@ -389,7 +474,8 @@ async function hasPeople(bmp, w, h) {
   const { b } = await shrink(bmp, w, h, 512);
   try { return state.detector.detect(b).detections.length > 0; } finally { if (b !== bmp) b.close(); }
 }
-const kindOf = it => it.video ? 'video' : it.qr ? 'qr' : it.doc ? 'document'
+const kindOf = it => it.video ? (it.people === true ? 'vpeople' : it.screen ? 'vdoc' : it.people === false ? 'vnopeople' : 'video')
+  : it.qr ? 'qr' : it.doc ? 'document'
   : it.people === true ? 'people' : it.people === false ? 'nopeople' : 'photo';
 
 /* ---------- video ---------- */
@@ -416,8 +502,18 @@ async function videoFingerprint(file, ctx) {
   return withVideo(file, async (v, seek) => {
     const w = v.videoWidth, h = v.videoHeight, duration = v.duration;
     const vec = new Uint8Array(VEC * VFRAMES.length); let sum = 0, j = 0;
+    // Content, used by Browse, from the same three frames: a person in any of them makes it a video
+    // with people; text in all of them (a screen recording, a filmed page) makes it a document video.
+    let people = state.usePeople ? false : undefined, texts = 0;
     for (const f of VFRAMES) {
       await seek(f);
+      try {
+        const frame = await createImageBitmap(v);
+        try {
+          if (people === false && await hasPeople(frame, w, h)) people = true;
+          if (!people && await findText(frame, w, h)) texts++;
+        } finally { frame.close(); }
+      } catch { /* leave this frame unclassified */ }
       const small = await createImageBitmap(v, { resizeWidth: N, resizeHeight: N, resizeQuality: 'high' });
       ctx.fillStyle = '#000'; ctx.fillRect(0, 0, N, N); ctx.drawImage(small, 0, 0); small.close();
       const d = ctx.getImageData(0, 0, N, N).data;
@@ -425,7 +521,8 @@ async function videoFingerprint(file, ctx) {
     }
     const mean = sum / vec.length; let spread = 0;
     for (let i = 0; i < vec.length; i++) spread += Math.abs(vec[i] - mean);
-    return { w, h, q: w * h, vec, mean, contrast: spread / vec.length, doc: false, duration };
+    return { w, h, q: w * h, vec, mean, contrast: spread / vec.length, doc: false, duration,
+      people, screen: !people && texts === VFRAMES.length };
   });
 }
 const fmtTime = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
@@ -482,7 +579,10 @@ async function fingerprint(file, ctx, dctx, qctx) {
     // A plain light background with a person in front (a white wall, a beach, a studio) is a
     // photo, not a document. Screenshots showing a face also land with the people photos.
     if (state.usePeople && (out.people = await hasPeople(bmp, w, h))) { out.doc = false; delete out.luma; }
-    else if (out.doc) out.qr = await findQR(bmp, w, h);
+    // A plain background with no QR code and no text (a wallpaper, a drawing, a bare wall) is not a
+    // document either. It keeps its grayscale sample so such pictures are still compared by their
+    // line pattern, which a 16x16 thumbnail cannot tell apart.
+    else if (out.doc) { out.qr = await findQR(bmp, w, h); if (!out.qr && !(await findText(bmp, w, h))) out.doc = false; }
   } catch { /* leave unclassified */ }
   return out;
   } finally { bmp.close(); if (small) small.close(); if (mid) mid.close(); }
@@ -541,7 +641,7 @@ async function findPairs(items) {
       // alike. Count their differences more heavily (up to 4x) to keep them apart.
       s *= Math.min(4, Math.max(1, 32 / ((A.contrast + B.contrast) / 2 + 0.01)));
       if (s > LOOSE) continue;
-      if (A.doc && B.doc) {       // two documents: also require the ink patterns to line up
+      if (A.luma && B.luma) {     // two plain-background pictures (documents, drawings): also require the ink patterns to line up
         const la = A.luma, lb = B.luma; let diff = 0;
         for (let m = 0; m < DLEN; m++) diff += Math.abs(la[m] - lb[m]);
         const mismatch = diff / (A.dev + B.dev + DLEN * 2);     // 0 = same page, ~1 = unrelated pages
@@ -762,8 +862,11 @@ async function openLightbox(it) {
 
 /* ---------- browse by content ---------- */
 const KINDS = [['all', 'All'], ['document', 'Documents'], ['qr', 'QR codes'], ['people', 'Photos with people'],
-  ['nopeople', 'Photos without people'], ['photo', 'Photos (people not checked)'], ['video', 'Videos']];
-const KIND_LABEL = { document: 'Document', qr: 'QR code', people: 'People', nopeople: 'No people', photo: 'Photo', video: 'Video' };
+  ['nopeople', 'Photos without people'], ['photo', 'Photos (people not checked)'],
+  ['vpeople', 'Videos with people'], ['vnopeople', 'Videos without people'], ['vdoc', 'Videos of documents / screens'],
+  ['video', 'Videos (people not checked)']];
+const KIND_LABEL = { document: 'Document', qr: 'QR code', people: 'People', nopeople: 'No people', photo: 'Photo',
+  vpeople: 'Video · people', vnopeople: 'Video · no people', vdoc: 'Video · document / screen', video: 'Video' };
 const BROWSE_PAGE = 60;
 
 function renderBrowse() {
@@ -772,15 +875,15 @@ function renderBrowse() {
   for (const it of live) { const k = kindOf(it); counts[k] = (counts[k] || 0) + 1; }
   const chips = $('#chips'); chips.replaceChildren();
   for (const [kind, label] of KINDS) {
-    if ((kind === 'photo' || kind === 'video') && !counts[kind]) continue;     // only shown when they apply
+    if ((kind === 'photo' || kind[0] === 'v') && !counts[kind]) continue;     // only shown when they apply
     if ((kind === 'people' || kind === 'nopeople') && !state.usePeople && !counts[kind]) continue;
     const b = el('button', null, `${label} (${fmt(counts[kind] || 0)})`);
     b.setAttribute('aria-pressed', String(kind === state.browseKind));
     b.onclick = () => { state.browseKind = kind; state.sel.clear(); state.selAnchor = -1; renderBrowse(); };
     chips.append(b);
   }
-  const note = $('#peopleNote'); note.hidden = !counts.photo;
-  note.textContent = 'People detection was off or could not load for this scan, so photos are not split into with / without people. Tick “Detect people” and rescan.';
+  const note = $('#peopleNote'); note.hidden = !counts.photo && !counts.video;
+  note.textContent = 'People detection was off or could not load for this scan, so photos and videos are not split into with / without people. Tick “Detect people” and rescan.';
   for (const it of state.sel) if (it.removed) state.sel.delete(it);
   $('#selBar').hidden = !canWrite(); $('#selNote').hidden = canWrite();
   state.browseList = (state.browseKind === 'all' ? live : live.filter(i => kindOf(i) === state.browseKind))
